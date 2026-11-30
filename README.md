@@ -8,6 +8,7 @@ A travel-stay discovery and listing app for exploring distinctive places, sharin
 
 <br>
 
+[![CI](https://github.com/Jayanthravi16/Wanderlust/actions/workflows/ci.yml/badge.svg)](https://github.com/Jayanthravi16/Wanderlust/actions/workflows/ci.yml)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-Explore%20WanderLust-ff385c?style=for-the-badge)](https://wanderlust-89ot.onrender.com/)
 
 <br>
@@ -189,7 +190,7 @@ node init/index.js
 
 ## 🧭 Current status
 
-This is an actively evolving project. The `package.json` currently contains a placeholder `npm test` command that exits with “no test specified”; automated tests are not configured yet.
+This is an actively evolving project. Automated integration tests (`npm test`) cover authentication guards, Joi payload validation, ownership authorization, HTTP security headers (`helmet`), and route rate limiting (`express-rate-limit`), and run automatically in GitHub Actions CI.
 
 ---
 

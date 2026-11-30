@@ -4,6 +4,7 @@ const wrapAsync = require("../utils/wrapAsync.js");
 const ExpressError = require("../utils/ExpressError.js");
 const { listingSchema } = require("../schema.js");
 const { isLoggedIn, isListingOwner } = require("../middleware.js");
+const { searchLimiter } = require("../utils/rateLimiters.js");
 
 const { uploadListingImage, setListingImage } = require("../utils/upload.js");
 
@@ -21,7 +22,7 @@ const validateListing = (req, res, next) => {
 };
 
 router.route("/")
-  .get(wrapAsync(listingController.index))
+  .get(searchLimiter, wrapAsync(listingController.index))
   .post(
     isLoggedIn,
     uploadListingImage,

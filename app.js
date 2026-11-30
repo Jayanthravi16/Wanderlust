@@ -1,4 +1,6 @@
-require("dotenv").config();
+if (process.env.NODE_ENV !== "test") {
+  require("dotenv").config();
+}
 
 const express = require("express");
 const app = express();
@@ -7,6 +9,7 @@ const port = process.env.PORT || 8080;
 const path = require("path");
 const methodOverride = require("method-override");
 const ejsMate = require("ejs-mate");
+const helmet = require("helmet");
 const ExpressError = require("./utils/ExpressError.js");
 const session = require("express-session");
 const { MongoStore } = require("connect-mongo");
@@ -22,18 +25,54 @@ const listingsRouter = require("./routes/listing.js");
 const reviewsRouter = require("./routes/review.js");
 const userRouter = require("./routes/user.js");
 
+const isTestEnv = process.env.NODE_ENV === "test";
+if (process.env.NODE_ENV === "production") {
+  app.set("trust proxy", 1);
+}
+
+app.use(
+  helmet({
+    crossOriginEmbedderPolicy: false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "https://cdn.jsdelivr.net", "https://api.mapbox.com"],
+        styleSrc: [
+          "'self'",
+          "'unsafe-inline'",
+          "https://cdn.jsdelivr.net",
+          "https://cdnjs.cloudflare.com",
+          "https://fonts.googleapis.com",
+          "https://api.mapbox.com",
+        ],
+        fontSrc: ["'self'", "https://cdnjs.cloudflare.com", "https://fonts.gstatic.com"],
+        imgSrc: ["'self'", "data:", "blob:", "https:"],
+        connectSrc: [
+          "'self'",
+          "https://api.mapbox.com",
+          "https://events.mapbox.com",
+          "https://*.tiles.mapbox.com",
+        ],
+        workerSrc: ["'self'", "blob:"],
+        childSrc: ["'self'", "blob:"],
+      },
+    },
+  }),
+);
+
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
 app.use(express.urlencoded({ extended: true }));
+app.use(express.json());
 app.use(methodOverride("_method"));
 app.engine("ejs", ejsMate); // <-- 2. Set ejs-mate as the engine
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 const dbUrl = process.env.MONGODB_URL?.trim();
-const sessionSecret = process.env.SECRET;
+const sessionSecret = process.env.SECRET || (isTestEnv ? "test-session-secret" : undefined);
 
-if (!dbUrl || !/^mongodb(?:\+srv)?:\/\//i.test(dbUrl)) {
+if (!isTestEnv && (!dbUrl || !/^mongodb(?:\+srv)?:\/\//i.test(dbUrl))) {
   throw new Error("MONGODB_URL must be set to a valid mongodb:// or mongodb+srv:// connection string");
 }
 if (!sessionSecret) {
@@ -44,18 +83,22 @@ async function main() {
   await mongoose.connect(dbUrl);
 }
 
-const store = MongoStore.create({
-  mongoUrl: dbUrl,
-  // mongoOptions: advancedOptions,
-  crypto : {
-    secret : sessionSecret,
-  },
-  touchAfter : 24*60*60,
-});
+const store = isTestEnv
+  ? undefined
+  : MongoStore.create({
+      mongoUrl: dbUrl,
+      // mongoOptions: advancedOptions,
+      crypto: {
+        secret: sessionSecret,
+      },
+      touchAfter: 24 * 60 * 60,
+    });
 
-store.on("error", (err) => {
-  console.error("ERROR in MONGO SESSION STORE :", err);
-});
+if (store) {
+  store.on("error", (err) => {
+    console.error("ERROR in MONGO SESSION STORE :", err);
+  });
+}
 
 const sessionOptions = {
   store,
@@ -129,14 +172,18 @@ app.use((err, req, res, next) => {
   res.status(statusCode).render("error.ejs", { statusCode, message });
 });
 
-main()
-  .then(() => {
-    console.log("Connected to DB");
-    app.listen(port, () => {
-      console.log(`Server is listening to port : ${port}`);
+if (require.main === module) {
+  main()
+    .then(() => {
+      console.log("Connected to DB");
+      app.listen(port, () => {
+        console.log(`Server is listening to port : ${port}`);
+      });
+    })
+    .catch((err) => {
+      console.error("Failed to start server:", err);
+      process.exit(1);
     });
-  })
-  .catch((err) => {
-    console.error("Failed to start server:", err);
-    process.exit(1);
-  });
+}
+
+module.exports = app;

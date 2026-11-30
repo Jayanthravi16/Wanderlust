@@ -2,16 +2,17 @@ const express = require("express");
 const router = express.Router();
 const wrapAsync = require("../utils/wrapAsync.js");
 const { isLoggedIn, saveRedirectUrl } = require("../middleware.js");
+const { loginLimiter, signupLimiter } = require("../utils/rateLimiters.js");
 
 const userController = require("../controllers/users.js");
 
 router.route("/signup")
   .get(userController.renderSignupForm)
-  .post(userController.signup);
+  .post(signupLimiter, userController.signup);
 
 router.route("/login")
   .get(userController.renderLoginForm)
-  .post(saveRedirectUrl, ...userController.login);
+  .post(loginLimiter, saveRedirectUrl, ...userController.login);
 
 router.route("/logout")
   .post(userController.logout);

@@ -6,8 +6,18 @@ const { buildListingSearchQuery } = require('../utils/listingSearch.js');
 const { deleteListingImage } = require('../utils/upload.js');
 
 const mbxGeocoding = require('@mapbox/mapbox-sdk/services/geocoding');
-const mapToken = process.env.MAP_TOKEN;
-const geocodingClient = mbxGeocoding({ accessToken: mapToken});
+
+let geocodingClient;
+function getGeocodingClient() {
+  const mapToken = process.env.MAP_TOKEN;
+  if (!mapToken) {
+    throw new ExpressError(503, "Map geocoding is not configured. Set MAP_TOKEN.");
+  }
+  if (!geocodingClient) {
+    geocodingClient = mbxGeocoding({ accessToken: mapToken });
+  }
+  return geocodingClient;
+}
 
 module.exports.index = async (req, res) => {
   const selectedCategory = listingCategories.some(({ value }) => value === req.query.category)
@@ -39,7 +49,7 @@ module.exports.showListing = async (req, res) => {
 
 module.exports.createListing = async (req, res) => {
     // let {title, description, image, price, country, location} = req.body;
-    let response = await geocodingClient.forwardGeocode({
+    let response = await getGeocodingClient().forwardGeocode({
       query: req.body.listing.location,
       limit: 1
     })
