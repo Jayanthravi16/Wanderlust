@@ -1,0 +1,15 @@
+node_modules
+npm-debug.log*
+.git
+.gitignore
+.github
+.env
+.env.*
+uploads/*
+!uploads/.gitkeep
+tests
+load-tests
+docs
+README.md
+jest.config.js
+**/.DS_Store

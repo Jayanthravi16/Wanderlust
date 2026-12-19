@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const multer = require("multer");
 const { createClient } = require("@supabase/supabase-js");
 const ExpressError = require("./ExpressError.js");
+const logger = require("./logger.js");
 
 const imageExtensions = {
   "image/avif": ".avif",
@@ -121,7 +122,7 @@ module.exports.setListingImage = async (req, res, next) => {
       });
 
     if (error) {
-      console.error("Supabase listing image upload failed:", error.message);
+      logger.error({ err: error, bucket: bucketName }, "Supabase listing image upload failed");
       return next(new ExpressError(502, "Could not upload the listing image to Supabase Storage."));
     }
 
@@ -143,7 +144,7 @@ module.exports.deleteListingImage = async (filename) => {
     .from(bucketName)
     .remove([filename]);
   if (error) {
-    console.error("Supabase listing image deletion failed:", error.message);
+    logger.error({ err: error, bucket: bucketName, filename }, "Supabase listing image deletion failed");
     throw new ExpressError(502, "Could not remove the listing image from Supabase Storage.");
   }
 };

@@ -45,7 +45,10 @@ Here is where every responsibility lives inside the repository:
 
 ### Core Backend Modules
 
-- **`app.js`** — Express 5 server setup. Enforces security headers via `helmet` (CSP allowing Razorpay iframes/scripts plus `same-origin-allow-popups` COOP for Checkout popups), mounts **raw-byte middleware (`express.raw`) on `/webhooks` BEFORE `express.json()`**, and exposes `/health` to verify MongoDB + Supabase Storage connectivity.
+- **`app.js`** — Express 5 server setup. Enforces security headers via `helmet` (CSP allowing Razorpay iframes/scripts plus `same-origin-allow-popups` COOP for Checkout popups), mounts Pino `httpLogger` (`X-Request-Id` correlation), mounts **raw-byte middleware (`express.raw`) on `/webhooks` BEFORE `express.json()`**, and exposes `/health` to verify MongoDB + Supabase Storage connectivity.
+- **`utils/logger.js`** — Structured JSON logger built on `pino` + `pino-http` with automatic redaction (`cookie`, `authorization`, `x-razorpay-signature`, `password`, `keySecret`) and `X-Request-Id` request correlation.
+- **`Dockerfile`** & **`docker-compose.yml`** — Non-root `node:24.21.0-alpine` image and local Compose stack spinning up the app + MongoDB 7 replica set (`rs0`) with `/health` probes.
+- **`load-tests/booking-benchmark.js`** & **`load-tests/seed.js`** — 3-scenario `grafana/k6` load & concurrency benchmark script.
 - **`routes/booking.js`** & **`routes/webhook.js`** — Route guards (`isLoggedIn`), rate limiter (`bookingLimiter` capping 60 requests/min), and Joi validation (`bookingSchema`, `verifyPaymentSchema`, `demoPaySchema`).
 - **`controllers/bookings.js`** — Orchestrates atomic booking creation, server-side price calculation (`days * listing.price`), mode-aware hold durations (`getBookingHoldPolicy`), `"Complete payment"` eligibility (`getBookingPaymentAvailability`), checkout `/verify`, and `/demo-pay`.
 - **`controllers/webhooks.js`** — Receives Razorpay server-to-server events on `POST /webhooks/razorpay`, verifies raw HMAC signatures, and routes `payment.captured` and `payment.failed`.
@@ -652,3 +655,19 @@ Every behavior above is verified automatically in **`tests/app.integration.test.
 #### 🧪 Test 24 — `PAYMENT_MODE=demo` & Mode Isolation
 - **Scenario:** Verifies `/demo-pay` returns `404` when disabled, switches to `PAYMENT_MODE=demo`, creates a hold, checks history/detail pages, tests simulated decline (`402`), simulated success (`200`), and expired demo auto-refund (`410`).
 - **Verified Assertions:** Listing T&C displays `1-minute reservation hold`; demo hold expires in ~`1` minute; `/bookings` renders `"View details"` without `"Complete payment"`; `/bookings/:id` shows `#razorpay-pay-btn` without `#booking-expiry-countdown`; valid completion saves `pay_demo_...`; expired demo hold triggers `rfnd_demo_...` (`REFUNDED`).
+
+#### 📊 Test 26 — Pino Structured Logging & Redaction
+- **Scenario:** Tests automatic and caller-supplied `X-Request-Id` headers on `/health` and verifies Pino redaction rules against sensitive headers and secrets.
+- **Verified Assertions:** Echoes `X-Request-Id`, defaults to a UUID when omitted, and redacts `req.headers.cookie`, `req.headers.authorization`, `req.headers['x-razorpay-signature']`, `password`, and `keySecret` to `"[REDACTED]"`.
+
+---
+
+### Observed `k6` Load Benchmark (Docker App + MongoDB 7 Replica Set `rs0`)
+
+Run via `load-tests/booking-benchmark.js` against our containerized Express + MongoDB 7 replica set (`PAYMENT_MODE=demo`):
+
+> [!success] Verified `k6` Metrics (`1,128` requests · `0.00%` unexpected errors · `1,108 / 1,108` checks passed)
+> - **Total Sustained Throughput:** `48.81 req/s` across 28 active concurrent VUs (`48` max VUs configured).
+> - **20-VU Contested Spike (`contested_double_booking`):** `1 × 201 Created`, `19 × 409 Conflict`, `0` unexpected errors (`0.00%` failure rate).
+> - **Concurrent Disjoint Bookings + Checkout (`disjoint_bookings_and_checkout`, `12` VUs × `15s` -> `298` requests / `149` full bookings):** `booking_create_duration` avg `546.67ms` (`p95 = 1.03s`), `booking_confirm_duration` avg `588.65ms` (`p95 = 1.00s`), `0.00%` failure rate.
+> - **Concurrent SSR Browse (`read_heavy_browse`, `16` VUs × `15s` -> `790` requests):** avg `257.44ms`, median `250.63ms`, `p95 = 363.88ms`, `0.00%` failure rate.

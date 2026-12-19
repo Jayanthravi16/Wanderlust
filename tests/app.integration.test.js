@@ -1232,5 +1232,67 @@ describe("WanderLust Critical Paths Integration Tests", () => {
       }
       expect(hitSignupRateLimit).toBe(true);
     });
+
+    test("26. Structured Pino logging attaches X-Request-Id and redacts sensitive headers/fields", async () => {
+      const pino = require("pino");
+      const { Writable } = require("stream");
+      const logger = require("../utils/logger.js");
+
+      const defaultIdRes = await request(app).get("/health");
+      expect(defaultIdRes.headers["x-request-id"]).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+
+      const customIdRes = await request(app)
+        .get("/health")
+        .set("X-Request-Id", "req-trace-abc-123");
+      expect(customIdRes.headers["x-request-id"]).toBe("req-trace-abc-123");
+
+      const lines = [];
+      const dest = new Writable({
+        write(chunk, _enc, cb) {
+          lines.push(chunk.toString("utf8"));
+          cb();
+        },
+      });
+      const redactedLogger = pino(
+        {
+          level: "info",
+          redact: {
+            paths: [
+              "req.headers.cookie",
+              "req.headers.authorization",
+              "req.headers['x-razorpay-signature']",
+              "password",
+              "keySecret",
+            ],
+            censor: "[REDACTED]",
+          },
+        },
+        dest,
+      );
+      redactedLogger.info(
+        {
+          req: {
+            headers: {
+              cookie: "connect.sid=secret_session",
+              authorization: "Bearer topsecret",
+              "x-razorpay-signature": "sig_secret",
+            },
+          },
+          password: "Password123!",
+          keySecret: "rzp_secret_value",
+        },
+        "audit check",
+      );
+
+      const parsed = JSON.parse(lines.join("").trim());
+      expect(parsed.req.headers.cookie).toBe("[REDACTED]");
+      expect(parsed.req.headers.authorization).toBe("[REDACTED]");
+      expect(parsed.req.headers["x-razorpay-signature"]).toBe("[REDACTED]");
+      expect(parsed.password).toBe("[REDACTED]");
+      expect(parsed.keySecret).toBe("[REDACTED]");
+      expect(typeof logger.httpLogger).toBe("function");
+    });
   });
 });

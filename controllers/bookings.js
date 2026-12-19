@@ -7,6 +7,7 @@ const { parseBookingDateRange } = require("../utils/bookingDates.js");
 const razorpayClient = require("../utils/razorpayClient.js");
 const { expireStaleBookings, confirmBookingPayment } = require("../utils/bookingService.js");
 const { wantsJsonResponse } = require("../utils/requestHelpers.js");
+const logger = require("../utils/logger.js");
 
 function getHoldPolicyForBooking(booking) {
   if (booking?.razorpayOrderId?.startsWith("order_demo_")) {
@@ -288,6 +289,15 @@ module.exports.createBooking = async (req, res) => {
     });
     createdBooking.razorpayOrderId = order.id;
     await createdBooking.save();
+    (req.log || logger).info(
+      {
+        bookingId: createdBooking._id,
+        listingId: createdBooking.listing,
+        orderId: order.id,
+        days: createdBooking.days,
+      },
+      "Booking hold and payment order created",
+    );
   } catch (paymentError) {
     await Booking.updateOne(
       { _id: createdBooking._id, status: "PENDING_PAYMENT" },
@@ -364,6 +374,15 @@ async function applyVerifiedBookingConfirmation(req, res, booking, paymentId) {
         : "Hold expired and those dates were booked by another guest. A refund has been queued.",
     );
   }
+
+  (req.log || logger).info(
+    {
+      bookingId: booking._id,
+      transactionId: paymentId,
+      status: outcome.booking?.status || outcome.status,
+    },
+    "Booking payment confirmed",
+  );
 
   if (wantsJsonResponse(req)) {
     return res.status(200).json({ verified: true, booking: outcome.booking });

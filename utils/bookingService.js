@@ -3,6 +3,7 @@ const Booking = require("../models/booking.js");
 const Listing = require("../models/listing.js");
 const WebhookEvent = require("../models/webhookEvent.js");
 const razorpayClient = require("./razorpayClient.js");
+const logger = require("./logger.js");
 
 /**
  * Mark overdue PENDING_PAYMENT holds as EXPIRED in MongoDB.
@@ -131,9 +132,9 @@ async function confirmBookingPayment({ bookingId, paymentId, eventId, eventType 
         outcome.refunded = true;
       }
     } catch (refundError) {
-      console.error(
-        `Auto-refund failed for late/conflicting booking ${outcome.booking._id}:`,
-        refundError.message,
+      logger.error(
+        { err: refundError, bookingId: outcome.booking._id, paymentId },
+        "Auto-refund failed for late/conflicting booking",
       );
     }
   }

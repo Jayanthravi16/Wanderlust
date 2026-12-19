@@ -28,6 +28,8 @@ const bookingsRouter = require("./routes/booking.js");
 const webhooksRouter = require("./routes/webhook.js");
 const { wantsJsonResponse } = require("./utils/requestHelpers.js");
 const uploadUtils = require("./utils/upload.js");
+const logger = require("./utils/logger.js");
+const { httpLogger } = logger;
 
 const isTestEnv = process.env.NODE_ENV === "test";
 if (process.env.NODE_ENV === "production") {
@@ -74,6 +76,8 @@ app.use(
   }),
 );
 
+app.use(httpLogger);
+
 // Webhooks require raw bytes for HMAC signature verification before body parsers run
 app.use("/webhooks", express.raw({ type: "application/json" }), webhooksRouter);
 
@@ -98,9 +102,13 @@ if (!sessionSecret) {
 
 async function main() {
   await mongoose.connect(dbUrl);
-  console.log("Connected to DB");
+  logger.info("Connected to MongoDB");
+  if (process.env.SKIP_SUPABASE_CHECK === "true") {
+    logger.warn("Skipping Supabase startup connectivity check (SKIP_SUPABASE_CHECK=true)");
+    return;
+  }
   await uploadUtils.verifySupabaseConnection();
-  console.log("Connected to Supabase Storage");
+  logger.info("Connected to Supabase Storage");
 }
 
 const store = isTestEnv
@@ -116,7 +124,7 @@ const store = isTestEnv
 
 if (store) {
   store.on("error", (err) => {
-    console.error("ERROR in MONGO SESSION STORE :", err);
+    logger.error({ err }, "Mongo session store error");
   });
 }
 
@@ -180,14 +188,18 @@ app.get("/health", async (req, res) => {
   let supabaseStatus = "connected";
   let supabaseError = null;
 
-  try {
-    await uploadUtils.verifySupabaseConnection();
-  } catch (err) {
-    supabaseStatus = "unreachable";
-    supabaseError = err.message;
+  if (process.env.SKIP_SUPABASE_CHECK === "true") {
+    supabaseStatus = "skipped";
+  } else {
+    try {
+      await uploadUtils.verifySupabaseConnection();
+    } catch (err) {
+      supabaseStatus = "unreachable";
+      supabaseError = err.message;
+    }
   }
 
-  const healthy = dbReady && supabaseStatus === "connected";
+  const healthy = dbReady && (supabaseStatus === "connected" || supabaseStatus === "skipped");
   res.status(healthy ? 200 : 503).json({
     status: healthy ? "ok" : "degraded",
     db: dbReady ? "connected" : "disconnected",
@@ -211,6 +223,9 @@ app.use((err, req, res, next) => {
     return next(err);
   }
   const { statusCode = 500, message = "Internal Server Error" } = err;
+  if (statusCode >= 500) {
+    (req.log || logger).error({ err, statusCode }, "Unhandled server error");
+  }
   if (wantsJsonResponse(req)) {
     return res.status(statusCode).json({ error: message, statusCode });
   }
@@ -221,11 +236,11 @@ if (require.main === module) {
   main()
     .then(() => {
       app.listen(port, () => {
-        console.log(`Server is listening to port : ${port}`);
+        logger.info({ port }, "Server listening");
       });
     })
     .catch((err) => {
-      console.error("Failed to start server:", err);
+      logger.error({ err }, "Failed to start server");
       process.exit(1);
     });
 }

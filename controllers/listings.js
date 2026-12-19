@@ -12,6 +12,7 @@ const {
   getBookingHoldPolicy,
 } = require('../utils/razorpayClient.js');
 const { expireStaleBookings } = require('../utils/bookingService.js');
+const logger = require('../utils/logger.js');
 
 const mbxGeocoding = require('@mapbox/mapbox-sdk/services/geocoding');
 
@@ -100,8 +101,7 @@ module.exports.createListing = async (req, res) => {
     }); 
     newListing.geometry = response.body.features[0].geometry;
     let savedListing = await newListing.save();
-    console.log(`New listing created: ${newListing._id}`);
-    console.log(savedListing);
+    (req.log || logger).info({ listingId: savedListing._id, ownerId: req.user._id }, "New listing created");
     req.flash("success", "New Listing Created");
     res.redirect("/listings");
 };
@@ -128,9 +128,9 @@ module.exports.updateListing = async (req, res) => {
         await deleteListingImage(listing.image.filename);
       }
       req.flash("success", "Listing Successfully Updated ");
-      console.log(`Listing updated: ${updatedListing._id}`);
+      (req.log || logger).info({ listingId: updatedListing._id }, "Listing updated");
     } else {
-      console.warn(`Listing update failed; no listing found for ID: ${id}`);
+      (req.log || logger).warn({ listingId: id }, "Listing update failed; listing not found");
     }
     res.redirect(`/listings/${id}`);
   };
@@ -143,9 +143,9 @@ module.exports.destroyListing = async (req, res) => {
     await Booking.deleteMany({ listing: deletedListing._id });
     await deleteListingImage(deletedListing.image?.filename);
     req.flash("success", "Listing Deleted");
-    console.log(`Listing deleted: ${deletedListing._id}`);
+    (req.log || logger).info({ listingId: deletedListing._id }, "Listing deleted");
   } else {
-    console.warn(`Listing delete failed; no listing found for ID: ${id}`);
+    (req.log || logger).warn({ listingId: id }, "Listing delete failed; listing not found");
   }
   res.redirect("/listings");
 };

@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const { verifyWebhookSignature } = require("../utils/razorpayClient.js");
 const { confirmBookingPayment, failBookingPayment } = require("../utils/bookingService.js");
+const logger = require("../utils/logger.js");
 
 module.exports.handleRazorpayWebhook = async (req, res) => {
   const signature = req.get("x-razorpay-signature");
@@ -34,6 +35,10 @@ module.exports.handleRazorpayWebhook = async (req, res) => {
       eventId,
       eventType,
     });
+    (req.log || logger).info(
+      { bookingId, paymentId: paymentEntity?.id, eventId, status: outcome.status },
+      "Processed Razorpay webhook event",
+    );
     return res.status(200).json({ received: true, status: outcome.status });
   }
 
@@ -43,6 +48,10 @@ module.exports.handleRazorpayWebhook = async (req, res) => {
       eventId,
       eventType,
     });
+    (req.log || logger).info(
+      { bookingId, eventId, status: outcome.status },
+      "Processed Razorpay failed payment webhook",
+    );
     return res.status(200).json({ received: true, status: outcome.status });
   }
 

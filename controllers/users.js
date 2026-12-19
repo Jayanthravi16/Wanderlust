@@ -5,6 +5,7 @@ const Booking = require("../models/booking.js");
 const ExpressError = require("../utils/ExpressError.js");
 const passport = require("passport");
 const { deleteListingImage } = require("../utils/upload.js");
+const logger = require("../utils/logger.js");
 
 module.exports.renderSignupForm = (req, res)=>{
     res.render("users/signup.ejs");
@@ -143,7 +144,10 @@ module.exports.deleteAccount = async (req, res, next) => {
         try {
             await deleteListingImage(listing.image?.filename);
         } catch (error) {
-            console.error(`Could not remove listing image for deleted account ${userId}:`, error);
+            (req.log || logger).error(
+                { err: error, userId, listingId: listing._id },
+                "Could not remove listing image for deleted account",
+            );
             imageCleanupFailures.push(error);
         }
     }

@@ -36,8 +36,14 @@ A travel-stay discovery and listing app for exploring distinctive places, sharin
 
 </div>
 
-> **Architecture & System Design Deep Dive:**  
-> Want to understand how WanderLust prevents double-booking race conditions, verifies Razorpay payments cryptographically, handles 10-minute / 1-minute hold timers, and auto-refunds late payments? Read [`docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md`](./docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md).
+## ⚡ Engineering Highlights
+
+- **Concurrency-Safe Bookings (ACID + Write-Skew Lock):** Serializes overlapping reservations on the parent `Listing.bookingLockVersion` inside MongoDB WiredTiger transactions, eliminating Snapshot Isolation phantom double-bookings (`1 × 201 Created`, `9 × 409 Conflict` in Jest; `1 × 201`, `19 × 409` under a `20-VU` k6 spike).
+- **Cryptographic Payment Proof & Dual Idempotency:** Combines Razorpay Standard Checkout (`POST /bookings/:id/verify`) with raw-body async webhooks (`POST /webhooks/razorpay`), verified via constant-time `HMAC-SHA256` (`crypto.timingSafeEqual`) alongside `Idempotency-Key` request deduplication and atomic `WebhookEvent` tracking.
+- **Crash-Safe Holds, Automated Refunds & Observability:** Persisted `expiresAt` timers (`10-min` Razorpay countdown / `1-min` Demo) survive restarts with auto-refund compensation (`REFUND_REQUIRED` -> `REFUNDED`), paired with Pino structured JSON logging (`X-Request-Id` correlation + secret redaction) and `/health` MongoDB + Supabase checks.
+- **Containerized Stack, 26-Test CI & k6 Load Benchmarks:** Includes a non-root `Dockerfile`, `docker-compose.yml` (MongoDB 7 Replica Set `rs0`), GitHub Actions CI running **26 integration tests**, and a 3-scenario `k6` benchmark achieving **`48.81 req/s`** (`0.00%` failures across `1,128` requests; SSR browse `p95 = 363.88 ms`).
+
+> **Architecture & System Design Deep Dive:** [`docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md`](./docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md) — sequence diagrams, WiredTiger locking internals, and 12 interview Q&As.
 
 ## ✨ The idea
 
@@ -130,11 +136,13 @@ WanderLust combines **category-led discovery, traveler-created stays, concurrenc
 | Authentication | Passport **0.7**, Passport Local, Passport Local Mongoose |
 | Validation & feedback | Joi **18**, Connect-Flash, custom Express error middleware |
 | Security | Helmet **8**, Express Rate Limit **8** |
+| Observability | Pino, `pino-http` (structured JSON logs, `X-Request-Id`, header/secret redaction) |
 | Payments | Razorpay SDK **2** (order/checkout & HMAC webhook verification) |
 | Images | Multer **2** in-memory uploads, Supabase Storage |
 | Geocoding & maps | Mapbox Geocoding SDK, Mapbox GL JS |
 | UI | EJS templates, custom CSS & popup range calendar, Bootstrap CDN, Font Awesome, Plus Jakarta Sans |
-| Testing & CI | Jest **30**, Supertest **7**, MongoDB Memory Server (Replica Set), GitHub Actions |
+| Testing & Load | Jest **30**, Supertest **7**, MongoDB Memory Server (Replica Set), Grafana **k6** |
+| Containers & CI | Docker (`node:24.21.0-alpine`), Docker Compose (`mongo:7 --replSet rs0`), GitHub Actions |
 | Configuration | dotenv |
 
 ## 🚀 Get started
@@ -193,11 +201,30 @@ Keep `.env` private; it is ignored by Git. Never paste real keys or database cre
 
 ### 4. Start the app
 
+**Option A — Run directly with Node:**
+
 ```bash
 node app.js
 ```
 
-Open [http://localhost:8080](http://localhost:8080) (or the port configured in `PORT`). The root URL redirects to `/listings`.
+**Option B — One-command Docker Compose stack (App + MongoDB 7 Replica Set):**
+
+```bash
+docker compose up --build
+```
+
+> Docker Compose automatically boots a MongoDB 7 single-node replica set (`rs0`), waits for primary election, builds the non-root Alpine app image, and defaults to `PAYMENT_MODE=demo` and `SKIP_SUPABASE_CHECK=true` for zero-setup offline runs. To test live Supabase checks inside Docker, set `SKIP_SUPABASE_CHECK=false` alongside your Supabase credentials.
+
+Open [http://localhost:8080](http://localhost:8080) (or the port configured in `PORT` / `APP_PORT`). The root URL redirects to `/listings`.
+
+## 📊 Performance & Load Testing (`k6`)
+
+The repository includes [`load-tests/booking-benchmark.js`](./load-tests/booking-benchmark.js) and [`load-tests/seed.js`](./load-tests/seed.js) to benchmark real HTTP + MongoDB ACID transaction performance under Docker (`grafana/k6`):
+
+- **20-VU Contested Spike (`20` VUs -> same listing & same date):** **`1 × 201 Created`**, **`19 × 409 Conflict`**, `0` unexpected errors.
+- **Disjoint Concurrent Bookings & Demo Confirmation (`12` VUs × `15s` -> `298` requests / `149` full booking+payment flows):** `0.00%` error rate, booking creation `p95 = 1.03s` (`avg = 546.67ms`), confirmation `p95 = 1.00s` (`avg = 588.65ms`).
+- **Concurrent SSR Browse (`16` VUs × `15s` -> `790` requests across `/listings` & `/listings/:id`):** `0.00%` error rate, `p95 = 363.88ms` (`avg = 257.44ms`).
+- **Aggregate Throughput:** **`1,128` requests (`48.81 req/s`)** and **`1,108 / 1,108` (`100.00%`)** checks passed with `0.00%` unexpected failures.
 
 ## 🧪 Sample data
 
@@ -214,8 +241,12 @@ node init/index.js
 ```text
 .
 ├── .github/workflows/ci.yml # GitHub Actions CI pipeline (MongoDB 7 Replica Set + Jest)
+├── .dockerignore            # Docker build context exclusions
+├── Dockerfile               # Non-root production container (node:24.21.0-alpine + /healthcheck)
+├── docker-compose.yml       # Local full stack: Express app + MongoDB 7 replica set (rs0)
 ├── docs/                    # Architecture & interview deep-dive documentation
-├── app.js                   # Express app, Helmet, raw webhook mount, session, route mounting
+├── load-tests/              # k6 3-scenario load test & benchmark data seeder
+├── app.js                   # Express app, Helmet, Pino HTTP logger, raw webhook mount, routes
 ├── controllers/             # Listing, booking, webhook, account, and review handlers
 ├── init/                    # Optional sample listing data and seed script
 ├── models/                  # Mongoose User, Listing, Review, Booking, and WebhookEvent models
@@ -240,11 +271,11 @@ Every `push` and `pull_request` automatically runs the `Integration Tests` workf
 
 1. **Node.js Setup:** Installs Node **`24.21.0`** with npm caching and runs `npm ci` against [`package-lock.json`](./package-lock.json).
 2. **Ephemeral MongoDB 7 Replica Set (`rs0`):** Spins up `mongo:7 --replSet rs0 --bind_ip_all` in Docker, initializes the single-node replica set (`rs.initiate`), and waits until `rs.hello().isWritablePrimary` is `true` so real WiredTiger multi-document ACID transactions execute cleanly in CI.
-3. **Integration Test Execution (`npm test`):** Runs Jest (`jest --runInBand`) with Supertest across **25 critical-path tests**:
+3. **Integration Test Execution (`npm test`):** Runs Jest (`jest --runInBand`) with Supertest across **26 critical-path tests**:
    - **Auth & Ownership (`Tests 1–5, 11–14`):** `isLoggedIn`, `isListingOwner`, `isReviewAuthor` authorization boundaries.
    - **Payload Validation (`Tests 6–10`):** Joi validation for listings, image rules, and reviews.
    - **Concurrency, Bookings & Razorpay (`Tests 15–24`):** 10-way simultaneous `POST /bookings` race test (`1 × 201`, `9 × 409`), disjoint concurrent bookings on the same listing, inclusive UTC date rules, `Idempotency-Key` replays, Checkout & Webhook `HMAC-SHA256` verification + deduplication, gateway failure rollbacks, `/health` MongoDB + Supabase checks, 10-min/1-min hold expiry & auto-refunds, and `PAYMENT_MODE=demo` isolation.
-   - **Security (`Test 25`):** Helmet HTTP security headers (CSP/COOP) and `express-rate-limit` (`429` enforcement).
+   - **Security & Observability (`Tests 25–26`):** Helmet HTTP security headers (CSP/COOP), `express-rate-limit` (`429` enforcement), and Pino structured logging (`X-Request-Id` correlation & sensitive field redaction).
 
 ### Production Hosting & Health Monitoring (Render)
 
@@ -263,7 +294,7 @@ Every `push` and `pull_request` automatically runs the `Integration Tests` workf
 
 ## 🧭 Current status
 
-This is an actively evolving project. Automated integration tests (`npm test` — **25 passing tests**) cover authentication guards, Joi payload validation, ownership authorization, 10-way concurrent booking race-condition safety (`1 x 201`, `9 x 409`), disjoint same-listing concurrent bookings, `Idempotency-Key` retries, Razorpay Checkout & webhook HMAC verification + deduplication, expired hold transitions + automated late-payment refunds, dual `razorpay`/`demo` checkout modes, `/health` MongoDB + Supabase connectivity checks, HTTP security headers (`helmet`), and route rate limiting (`express-rate-limit`), running automatically against a MongoDB 7 replica set in GitHub Actions CI.
+This is an actively evolving project. Automated integration tests (`npm test` — **26 passing tests**) cover authentication guards, Joi payload validation, ownership authorization, 10-way concurrent booking race-condition safety (`1 x 201`, `9 x 409`), disjoint same-listing concurrent bookings, `Idempotency-Key` retries, Razorpay Checkout & webhook HMAC verification + deduplication, expired hold transitions + automated late-payment refunds, dual `razorpay`/`demo` checkout modes, `/health` MongoDB + Supabase connectivity checks, HTTP security headers (`helmet`), route rate limiting (`express-rate-limit`), and Pino structured logging (`X-Request-Id` + redaction), running automatically against a MongoDB 7 replica set in GitHub Actions CI.
 
 ---
 
