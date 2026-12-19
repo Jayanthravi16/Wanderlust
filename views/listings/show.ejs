@@ -11,7 +11,7 @@
                 <h1 class="listing-detail-heading"><%= listing.title %></h1>
                 <p class="listing-detail-description">Owned by: <b><%= listing.owner ? listing.owner.username : "Owner unavailable" %></b></p>
                 <p class="listing-detail-description"><%= listing.description %></p>
-                <p class="listing-detail-price">&#8377;<%= listing.price.toLocaleString("en-IN") %> / night</p>
+                <p class="listing-detail-price">&#8377;<%= listing.price.toLocaleString("en-IN") %> / day</p>
                 <p class="listing-detail-location"><%= listing.location %>, <%= listing.country %></p>
             <% if (currUser && listing.owner && currUser._id.equals(listing.owner._id)) { %>
                 <div class="listing-detail-actions">
@@ -23,6 +23,165 @@
             <% } %>
             </section>
         </article>
+        <section class="booking-widget-section" aria-labelledby="booking-heading">
+            <% if (currUser && listing.owner && currUser._id.equals(listing.owner._id)) { %>
+                <div class="review-signin-prompt">
+                    <div>
+                        <h2 class="review-heading" id="booking-heading">Manage your listing</h2>
+                        <p class="review-description">You own this stay. Only other travelers can book it.</p>
+                    </div>
+                </div>
+            <% } else if (currUser) { %>
+                <div class="review-intro">
+                    <h2 class="review-heading" id="booking-heading">Reserve this stay</h2>
+                    <p class="review-description">&#8377;<%= listing.price.toLocaleString("en-IN") %> / day &middot; Fixed check-in 12:00 AM &amp; check-out 11:59 PM.</p>
+                </div>
+                <form
+                    id="booking-form"
+                    class="review-form booking-calendar-wrap"
+                    action="/bookings"
+                    method="post"
+                    data-price-per-day="<%= listing.price %>"
+                    data-min-date="<%= minBookingDate %>"
+                    data-booked-ranges="<%= JSON.stringify(bookedRanges || []) %>"
+                    data-razorpay-key-id="<%= razorpayKeyId || '' %>"
+                    data-payment-mode="<%= paymentMode || 'razorpay' %>"
+                    data-listing-title="<%= listing.title %>"
+                    data-guest-name="<%= currUser.username %>"
+                    data-guest-email="<%= currUser.email %>"
+                    novalidate
+                >
+                    <input type="hidden" name="listingId" value="<%= listing._id %>">
+                    <input type="hidden" id="booking-check-in" name="checkIn" required>
+                    <input type="hidden" id="booking-check-out" name="checkOut" required>
+
+                    <div class="booking-date-triggers">
+                        <button
+                            type="button"
+                            id="booking-checkin-trigger"
+                            class="booking-date-trigger"
+                            aria-expanded="false"
+                            aria-controls="booking-calendar-popover"
+                        >
+                            <span class="booking-date-trigger-label">Check-in &middot; 12:00 AM</span>
+                            <span class="booking-date-trigger-value">
+                                <span id="booking-checkin-display">Select date</span>
+                                <i class="fa-regular fa-calendar" aria-hidden="true"></i>
+                            </span>
+                        </button>
+
+                        <button
+                            type="button"
+                            id="booking-checkout-trigger"
+                            class="booking-date-trigger"
+                            aria-expanded="false"
+                            aria-controls="booking-calendar-popover"
+                        >
+                            <span class="booking-date-trigger-label">Check-out &middot; 11:59 PM</span>
+                            <span class="booking-date-trigger-value">
+                                <span id="booking-checkout-display">Select date</span>
+                                <i class="fa-regular fa-calendar" aria-hidden="true"></i>
+                            </span>
+                        </button>
+                    </div>
+
+                    <div id="booking-calendar-popover" class="booking-calendar-popover" role="dialog" aria-label="Select check-in and check-out dates" hidden>
+                        <div class="booking-cal-header">
+                            <button type="button" id="booking-cal-prev" class="booking-cal-nav" aria-label="Previous month">
+                                <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+                            </button>
+                            <h3 id="booking-calendar-month" class="booking-cal-month"></h3>
+                            <button type="button" id="booking-cal-next" class="booking-cal-nav" aria-label="Next month">
+                                <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+                            </button>
+                        </div>
+
+                        <p id="booking-cal-hint" class="booking-cal-hint"></p>
+
+                        <div class="booking-cal-weekdays" aria-hidden="true">
+                            <span>Su</span>
+                            <span>Mo</span>
+                            <span>Tu</span>
+                            <span>We</span>
+                            <span>Th</span>
+                            <span>Fr</span>
+                            <span>Sa</span>
+                        </div>
+
+                        <div id="booking-calendar-grid" class="booking-cal-grid"></div>
+
+                        <div class="booking-cal-footer">
+                            <div class="booking-cal-legend">
+                                <span><i class="booking-cal-dot is-available"></i>Available</span>
+                                <span><i class="booking-cal-dot is-booked"></i>Booked</span>
+                                <span><i class="booking-cal-dot is-selected"></i>Selected</span>
+                            </div>
+                            <div class="booking-cal-actions">
+                                <button type="button" id="booking-cal-clear" class="booking-cal-clear">Clear</button>
+                                <button type="button" id="booking-cal-done" class="booking-cal-done">Close</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <p id="booking-date-error" class="booking-date-error" role="alert" hidden>
+                        Please select valid future check-in and check-out dates from the calendar.
+                    </p>
+
+                    <div id="booking-summary" class="booking-summary" hidden>
+                        <div class="booking-summary-row">
+                            <span>Number of days of stay</span>
+                            <strong id="booking-summary-days"></strong>
+                        </div>
+                        <div class="booking-summary-row">
+                            <span>Check-in &amp; Check-out timings</span>
+                            <span>12:00 AM check-in &rarr; by 11:59 PM check-out</span>
+                        </div>
+                        <div class="booking-summary-row">
+                            <span>Stay rate</span>
+                            <span id="booking-summary-rate"></span>
+                        </div>
+                        <div class="booking-summary-row is-total">
+                            <span>Grand total</span>
+                            <strong id="booking-summary-total"></strong>
+                        </div>
+                    </div>
+
+                    <section class="booking-terms-box" aria-labelledby="booking-terms-heading">
+                        <h3 id="booking-terms-heading" class="booking-terms-title">Booking Terms &amp; Conditions</h3>
+                        <ul class="booking-terms-list">
+                            <li><strong><%= holdPolicy.adjective %> reservation hold:</strong> Once initiated, your selected dates are held for <strong><%= holdPolicy.label %></strong> only. Payment must be completed within <%= holdPolicy.label %>; unpaid holds expire automatically and cannot be paid or confirmed afterward.</li>
+                            <li><strong>No cancellation or refund:</strong> All confirmed reservations are final. No cancellations or refunds are allowed once booked.</li>
+                            <li><strong>Check-in timing:</strong> Fixed at <strong>12:00 AM</strong> (start of your check-in date).</li>
+                            <li><strong>Check-out timing:</strong> Fixed at <strong>11:59 PM</strong> (end of your check-out date). For example, a stay from the 2nd to the 4th ends on the 4th by 11:59 PM.</li>
+                        </ul>
+                        <label class="booking-terms-check" for="booking-terms-accept">
+                            <input type="checkbox" id="booking-terms-accept" name="acceptTerms" required>
+                            <span>I understand and accept the no-cancellation/no-refund policy and fixed check-in/check-out timings.</span>
+                        </label>
+                        <p id="booking-terms-error" class="booking-date-error" role="alert" hidden>
+                            Please accept the booking terms and conditions before reserving.
+                        </p>
+                    </section>
+
+                    <p id="booking-payment-error" class="booking-date-error" role="alert" hidden></p>
+
+                    <button class="listing-submit booking-submit-btn" type="submit">Reserve &amp; Pay</button>
+                </form>
+                <% if (paymentMode !== "demo") { %>
+                    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+                <% } %>
+                <script src="/js/bookingCheckout.js"></script>
+                <script src="/js/bookingCalendar.js"></script>
+            <% } else { %>
+                <div class="review-signin-prompt">
+                    <div>
+                        <h2 class="review-heading" id="booking-heading">Ready to book this stay?</h2>
+                        <p class="review-description">Sign in to reserve your dates.</p>
+                    </div>
+                    <a class="review-signin-link" href="/login">Sign in</a>
+                </div>
+            <% } %>
+        </section>
         <section class="review-section" aria-labelledby="review-heading">
             <% if (currUser) { %>
             <div class="review-intro">

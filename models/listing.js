@@ -45,7 +45,11 @@ const listingSchema = new Schema({
         type: [Number],
         required: true
         }
-    }
+    },
+    bookingLockVersion: {
+        type: Number,
+        default: 0,
+    },
 });
 
 const Listing = mongoose.model("Listing", listingSchema);

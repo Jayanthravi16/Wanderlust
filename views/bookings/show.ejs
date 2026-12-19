@@ -1,0 +1,121 @@
+<% layout("/layouts/boilerplate") %>
+
+<main class="booking-page">
+    <section class="booking-detail-card">
+        <div class="booking-card-header">
+            <h1 class="listing-form-heading">Booking summary</h1>
+            <span id="booking-detail-status" class="booking-status booking-status-<%= booking.status.toLowerCase() %>"><%= booking.status.replace(/_/g, " ") %></span>
+        </div>
+
+        <% if (canPay && holdPolicy.showCountdown) { %>
+            <p
+                id="booking-expiry-banner"
+                class="booking-expiry-banner"
+                data-expires-at="<%= booking.expiresAt.toISOString() %>"
+                data-hold-adjective="<%= holdPolicy.adjective %>"
+            >
+                Hold expires in <strong id="booking-expiry-countdown"><%= initialCountdown %></strong>. Complete payment before the timer runs out or this reservation expires.
+            </p>
+        <% } else if (isActivePendingHold && !canPay && modeMismatchMessage) { %>
+            <p class="booking-expiry-banner is-expired"><%= modeMismatchMessage %></p>
+        <% } else if (booking.status === "EXPIRED") { %>
+            <p class="booking-expiry-banner is-expired">
+                This <%= bookingHoldPolicy.adjective %> reservation hold expired before payment was completed. Dates have been released and this booking cannot be paid.
+            </p>
+        <% } else if (booking.status === "REFUND_REQUIRED" || booking.status === "REFUNDED") { %>
+            <p class="booking-expiry-banner is-expired">
+                Payment arrived after the <%= bookingHoldPolicy.adjective %> hold expired (or the dates were already taken). This booking was not confirmed and <%= booking.status === "REFUNDED" ? "a refund has been issued" : "a refund has been queued" %>.
+            </p>
+        <% } %>
+
+        <dl class="account-details">
+            <div>
+                <dt>Stay</dt>
+                <dd>
+                    <% if (booking.listing) { %>
+                        <a href="/listings/<%= booking.listing._id %>"><%= booking.listing.title %></a>
+                        (<%= booking.listing.location %>, <%= booking.listing.country %>)
+                    <% } else { %>
+                        Listing unavailable
+                    <% } %>
+                </dd>
+            </div>
+            <div>
+                <dt>Check-in</dt>
+                <dd><%= booking.checkIn.toISOString().slice(0, 10) %> &middot; 12:00 AM (start of day)</dd>
+            </div>
+            <div>
+                <dt>Check-out</dt>
+                <dd><%= booking.checkOut.toISOString().slice(0, 10) %> &middot; by 11:59 PM (end of day)</dd>
+            </div>
+            <div>
+                <dt>Number of days of stay</dt>
+                <dd><%= booking.days %> <%= booking.days === 1 ? "day" : "days" %></dd>
+            </div>
+            <div>
+                <dt>Grand total</dt>
+                <dd>&#8377;<%= booking.totalPrice.toLocaleString("en-IN") %></dd>
+            </div>
+            <div>
+                <dt>Policy</dt>
+                <dd>Non-refundable &middot; No cancellations allowed</dd>
+            </div>
+            <% if (booking.razorpayOrderId) { %>
+                <div>
+                    <dt>Order ID</dt>
+                    <dd><%= booking.razorpayOrderId %></dd>
+                </div>
+            <% } %>
+            <% if (booking.transactionId || booking.razorpayPaymentId) { %>
+                <div>
+                    <dt>Transaction / Payment ID</dt>
+                    <dd><%= booking.transactionId || booking.razorpayPaymentId %></dd>
+                </div>
+            <% } %>
+            <% if (booking.paidAt) { %>
+                <div>
+                    <dt>Paid at</dt>
+                    <dd><%= booking.paidAt.toISOString().replace("T", " ").slice(0, 19) %> UTC</dd>
+                </div>
+            <% } %>
+            <% if (booking.refundId) { %>
+                <div>
+                    <dt>Refund ID</dt>
+                    <dd><%= booking.refundId %></dd>
+                </div>
+            <% } %>
+        </dl>
+
+        <div class="booking-card-actions">
+            <% if (canPay) { %>
+                <button
+                    id="razorpay-pay-btn"
+                    type="button"
+                    class="listing-submit"
+                    data-booking-id="<%= booking._id %>"
+                    data-payment-mode="<%= paymentMode || 'razorpay' %>"
+                    data-key-id="<%= razorpayKeyId %>"
+                    data-order-id="<%= booking.razorpayOrderId %>"
+                    data-amount="<%= Math.round(booking.totalPrice * 100) %>"
+                    data-expires-at="<%= booking.expiresAt.toISOString() %>"
+                    data-hold-adjective="<%= holdPolicy.adjective %>"
+                    data-listing-title="<%= booking.listing ? booking.listing.title : 'WanderLust Stay' %>"
+                    data-guest-name="<%= booking.guest ? booking.guest.username : '' %>"
+                    data-guest-email="<%= booking.guest ? booking.guest.email : '' %>"
+                >
+                    <%= paymentMode === "demo" ? `Complete Payment (₹${booking.totalPrice.toLocaleString("en-IN")})` : `Pay ₹${booking.totalPrice.toLocaleString("en-IN")} with Razorpay` %>
+                </button>
+            <% } %>
+
+            <a class="listing-action listing-action-edit" href="/bookings">Back to my bookings</a>
+        </div>
+        <p id="checkout-payment-error" class="booking-date-error" role="alert" hidden></p>
+    </section>
+
+    <% if (canPay) { %>
+        <% if (paymentMode !== "demo") { %>
+            <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+        <% } %>
+        <script src="/js/bookingCheckout.js"></script>
+    <% } %>
+</main>

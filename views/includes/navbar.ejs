@@ -54,6 +54,13 @@
                             <% if (currentPath === "/listings/new" || currentPath.endsWith("/edit")) { %>aria-current="page"<% } %>
                         >Add a listing</a>
                     </li>
+                    <li>
+                        <a
+                            class="site-nav-link <%= currentPath.startsWith('/bookings') ? 'is-active' : '' %>"
+                            href="/bookings"
+                            <% if (currentPath.startsWith("/bookings")) { %>aria-current="page"<% } %>
+                        >My bookings</a>
+                    </li>
                 <% } %>
             </ul>
 

@@ -1,9 +1,13 @@
 const Listing = require("./models/listing.js");
 const Review = require("./models/review.js");
 const ExpressError = require("./utils/ExpressError.js");
+const { wantsJsonResponse } = require("./utils/requestHelpers.js");
 
 module.exports.isLoggedIn = (req, res, next)=>{
     if(!req.isAuthenticated()){
+        if (wantsJsonResponse(req)) {
+            return res.status(401).json({ error: "You must be logged in to do that" });
+        }
         req.session.redirectUrl = req.method === "GET"
             ? req.originalUrl
             : req.params.id

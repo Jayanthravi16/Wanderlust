@@ -1,5 +1,9 @@
 process.env.NODE_ENV = "test";
 process.env.SECRET = process.env.SECRET || "test-session-secret";
-process.env.LOGIN_RATE_LIMIT_MAX = process.env.LOGIN_RATE_LIMIT_MAX || "20";
-process.env.SIGNUP_RATE_LIMIT_MAX = process.env.SIGNUP_RATE_LIMIT_MAX || "20";
+process.env.RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || "rzp_test_wanderlust";
+process.env.RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || "rzp_test_secret_12345";
+process.env.RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || "rzp_webhook_secret_12345";
+process.env.LOGIN_RATE_LIMIT_MAX = process.env.LOGIN_RATE_LIMIT_MAX || "40";
+process.env.SIGNUP_RATE_LIMIT_MAX = process.env.SIGNUP_RATE_LIMIT_MAX || "40";
 process.env.SEARCH_RATE_LIMIT_MAX = process.env.SEARCH_RATE_LIMIT_MAX || "10";
+process.env.BOOKING_RATE_LIMIT_MAX = process.env.BOOKING_RATE_LIMIT_MAX || "100";

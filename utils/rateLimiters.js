@@ -39,9 +39,16 @@ const searchLimiter = createRateLimiter({
   skip: (req) => !normalizeSearchTerm(req.query.q),
 });
 
+const bookingLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  limit: parsePositiveInt(process.env.BOOKING_RATE_LIMIT_MAX, 60),
+  message: "Too many booking requests. Please try again shortly.",
+});
+
 module.exports = {
   createRateLimiter,
   loginLimiter,
   signupLimiter,
   searchLimiter,
+  bookingLimiter,
 };

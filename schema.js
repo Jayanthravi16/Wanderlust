@@ -22,3 +22,20 @@ module.exports.reviewSchema = Joi.object({
         comment : Joi.string().required(),
     }).required()
 });
+
+module.exports.bookingSchema = Joi.object({
+    listingId: Joi.string().hex().length(24).required(),
+    checkIn: Joi.string().isoDate().required(),
+    checkOut: Joi.string().isoDate().required(),
+    acceptTerms: Joi.valid("on", "true", "1", true).optional(),
+});
+
+module.exports.verifyPaymentSchema = Joi.object({
+    razorpay_order_id: Joi.string().trim().required(),
+    razorpay_payment_id: Joi.string().trim().required(),
+    razorpay_signature: Joi.string().hex().required(),
+});
+
+module.exports.demoPaySchema = Joi.object({
+    action: Joi.string().valid("success", "fail").required(),
+});

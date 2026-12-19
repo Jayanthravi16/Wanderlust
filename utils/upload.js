@@ -33,6 +33,51 @@ function getSupabaseClient() {
   return supabase;
 }
 
+/**
+ * Verify connectivity to Supabase Storage and ensure the configured bucket exists.
+ * Sending this request at startup and via /health helps detect paused projects early.
+ */
+async function verifySupabaseConnection(timeoutMs = 8000) {
+  const client = getSupabaseClient();
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new ExpressError(
+          503,
+          "Timed out connecting to Supabase Storage. Your Supabase project may be paused or unreachable.",
+        ),
+      );
+    }, timeoutMs);
+  });
+
+  try {
+    const { data, error } = await Promise.race([
+      client.storage.getBucket(bucketName),
+      timeoutPromise,
+    ]);
+    if (error || !data) {
+      throw new ExpressError(
+        503,
+        `Supabase Storage check failed for bucket "${bucketName}": ${error?.message || "Bucket not found or project paused"}`,
+      );
+    }
+    return data;
+  } catch (err) {
+    if (err instanceof ExpressError) {
+      throw err;
+    }
+    throw new ExpressError(
+      503,
+      `Failed to connect to Supabase Storage (project may be paused): ${err.message}`,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports.verifySupabaseConnection = verifySupabaseConnection;
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },

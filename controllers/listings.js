@@ -1,9 +1,17 @@
 const Listing = require('../models/listing');
 const Review = require('../models/review.js');
+const Booking = require('../models/booking.js');
 const ExpressError = require('../utils/ExpressError.js');
 const listingCategories = require('../utils/listingCategories.js');
 const { buildListingSearchQuery } = require('../utils/listingSearch.js');
 const { deleteListingImage } = require('../utils/upload.js');
+const { getMinimumBookableDateString } = require('../utils/bookingDates.js');
+const {
+  getRazorpayCredentials,
+  isDemoPaymentMode,
+  getBookingHoldPolicy,
+} = require('../utils/razorpayClient.js');
+const { expireStaleBookings } = require('../utils/bookingService.js');
 
 const mbxGeocoding = require('@mapbox/mapbox-sdk/services/geocoding');
 
@@ -44,7 +52,38 @@ module.exports.showListing = async (req, res) => {
     req.flash("error", "Listing you requested for does not exist");
     return res.redirect("/listings");
   }
-  res.render("./listings/show.ejs", { listing, mapToken: process.env.MAP_TOKEN });
+
+  await expireStaleBookings({ listing: listing._id });
+  const now = new Date();
+  const activeBookings = await Booking.find({
+    listing: listing._id,
+    checkOut: { $gte: now },
+    $or: [
+      { status: "CONFIRMED" },
+      { status: "PENDING_PAYMENT", expiresAt: { $gt: now } },
+    ],
+  })
+    .select("checkIn checkOut")
+    .lean();
+
+  const bookedRanges = activeBookings.map((booking) => ({
+    start: booking.checkIn.toISOString().slice(0, 10),
+    end: booking.checkOut.toISOString().slice(0, 10),
+  }));
+
+  const { keyId } = getRazorpayCredentials();
+  const paymentMode = isDemoPaymentMode() ? "demo" : "razorpay";
+
+  res.set("Cache-Control", "no-store");
+  res.render("./listings/show.ejs", {
+    listing,
+    mapToken: process.env.MAP_TOKEN,
+    bookedRanges,
+    minBookingDate: getMinimumBookableDateString(now),
+    razorpayKeyId: keyId || "",
+    paymentMode,
+    holdPolicy: getBookingHoldPolicy(paymentMode),
+  });
 };
 
 module.exports.createListing = async (req, res) => {
@@ -101,6 +140,7 @@ module.exports.destroyListing = async (req, res) => {
   const deletedListing = await Listing.findOneAndDelete({ _id: id, owner: req.user._id });
   if (deletedListing) {
     await Review.deleteMany({ _id: { $in: deletedListing.reviews } });
+    await Booking.deleteMany({ listing: deletedListing._id });
     await deleteListingImage(deletedListing.image?.filename);
     req.flash("success", "Listing Deleted");
     console.log(`Listing deleted: ${deletedListing._id}`);

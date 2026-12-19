@@ -1,0 +1,63 @@
+<% layout("/layouts/boilerplate") %>
+
+<main class="booking-page">
+    <header class="booking-page-header">
+        <div>
+            <h1 class="listing-form-heading">My bookings</h1>
+            <p class="signup-intro">Track your upcoming reservations and payment status.</p>
+        </div>
+        <a class="listing-action listing-action-edit" href="/listings">Explore stays</a>
+    </header>
+
+    <% if (bookings.length) { %>
+        <div class="booking-list">
+            <% for (const booking of bookings) { %>
+                <article class="booking-card">
+                    <div class="booking-card-main">
+                        <div class="booking-card-header">
+                            <h2 class="booking-card-title">
+                                <% if (booking.listing) { %>
+                                    <a href="/listings/<%= booking.listing._id %>"><%= booking.listing.title %></a>
+                                <% } else { %>
+                                    Listing unavailable
+                                <% } %>
+                            </h2>
+                            <span class="booking-status booking-status-<%= booking.status.toLowerCase() %>"><%= booking.status.replace(/_/g, " ") %></span>
+                        </div>
+                        <% if (booking.listing) { %>
+                            <p class="booking-card-location"><%= booking.listing.location %>, <%= booking.listing.country %></p>
+                        <% } %>
+                        <p class="booking-card-dates">
+                            <%= booking.checkIn.toISOString().slice(0, 10) %> (12:00 AM) &rarr; <%= booking.checkOut.toISOString().slice(0, 10) %> (by 11:59 PM)
+                            &middot; <%= booking.days %> <%= booking.days === 1 ? "day" : "days" %>
+                        </p>
+                        <p class="booking-card-total">Grand total: &#8377;<%= booking.totalPrice.toLocaleString("en-IN") %></p>
+                        <% if (booking.transactionId || booking.razorpayPaymentId) { %>
+                            <p class="booking-card-dates">
+                                <strong>Transaction ID:</strong> <%= booking.transactionId || booking.razorpayPaymentId %>
+                                <% if (booking.paidAt) { %>
+                                    &middot; Paid on <%= booking.paidAt.toISOString().slice(0, 10) %>
+                                <% } %>
+                            </p>
+                        <% } else if (booking.razorpayOrderId && booking.status === "PENDING_PAYMENT" && booking.expiresAt > now) { %>
+                            <p class="booking-card-dates">
+                                <strong>Order ID:</strong> <%= booking.razorpayOrderId %>
+                            </p>
+                        <% } %>
+                    </div>
+                    <div class="booking-card-actions">
+                        <% const canCompletePayment = paymentMode === "razorpay" && Boolean(canCompletePaymentById && canCompletePaymentById[String(booking._id)]); %>
+                        <a class="listing-action listing-action-edit" href="/bookings/<%= booking._id %>">
+                            <%= canCompletePayment ? "Complete payment" : "View details" %>
+                        </a>
+                    </div>
+                </article>
+            <% } %>
+        </div>
+    <% } else { %>
+        <div class="reviews-empty-state">
+            <span class="reviews-empty-icon" aria-hidden="true">&#128197;</span>
+            <p>You have no bookings yet. Browse stays to reserve your next trip.</p>
+        </div>
+    <% } %>
+</main>

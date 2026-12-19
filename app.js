@@ -24,6 +24,10 @@ const { normalizeSearchTerm } = require("./utils/listingSearch.js");
 const listingsRouter = require("./routes/listing.js");
 const reviewsRouter = require("./routes/review.js");
 const userRouter = require("./routes/user.js");
+const bookingsRouter = require("./routes/booking.js");
+const webhooksRouter = require("./routes/webhook.js");
+const { wantsJsonResponse } = require("./utils/requestHelpers.js");
+const uploadUtils = require("./utils/upload.js");
 
 const isTestEnv = process.env.NODE_ENV === "test";
 if (process.env.NODE_ENV === "production") {
@@ -33,10 +37,16 @@ if (process.env.NODE_ENV === "production") {
 app.use(
   helmet({
     crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "https://cdn.jsdelivr.net", "https://api.mapbox.com"],
+        scriptSrc: [
+          "'self'",
+          "https://cdn.jsdelivr.net",
+          "https://api.mapbox.com",
+          "https://*.razorpay.com",
+        ],
         styleSrc: [
           "'self'",
           "'unsafe-inline'",
@@ -52,13 +62,20 @@ app.use(
           "https://api.mapbox.com",
           "https://events.mapbox.com",
           "https://*.tiles.mapbox.com",
+          "https://*.razorpay.com",
         ],
+        frameSrc: ["'self'", "https://*.razorpay.com"],
+        formAction: ["'self'", "https://*.razorpay.com"],
         workerSrc: ["'self'", "blob:"],
-        childSrc: ["'self'", "blob:"],
+        childSrc: ["'self'", "blob:", "https://*.razorpay.com"],
+        ...(process.env.NODE_ENV === "production" ? {} : { upgradeInsecureRequests: null }),
       },
     },
   }),
 );
+
+// Webhooks require raw bytes for HMAC signature verification before body parsers run
+app.use("/webhooks", express.raw({ type: "application/json" }), webhooksRouter);
 
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
@@ -81,6 +98,9 @@ if (!sessionSecret) {
 
 async function main() {
   await mongoose.connect(dbUrl);
+  console.log("Connected to DB");
+  await uploadUtils.verifySupabaseConnection();
+  console.log("Connected to Supabase Storage");
 }
 
 const store = isTestEnv
@@ -155,8 +175,30 @@ app.use((req, res, next)=>{
 //   res.send(registeredUser);
 // });
 
+app.get("/health", async (req, res) => {
+  const dbReady = mongoose.connection.readyState === 1;
+  let supabaseStatus = "connected";
+  let supabaseError = null;
+
+  try {
+    await uploadUtils.verifySupabaseConnection();
+  } catch (err) {
+    supabaseStatus = "unreachable";
+    supabaseError = err.message;
+  }
+
+  const healthy = dbReady && supabaseStatus === "connected";
+  res.status(healthy ? 200 : 503).json({
+    status: healthy ? "ok" : "degraded",
+    db: dbReady ? "connected" : "disconnected",
+    supabase: supabaseStatus,
+    ...(supabaseError ? { supabaseError } : {}),
+  });
+});
+
 app.use("/listings", listingsRouter);
 app.use("/listings/:id/reviews", reviewsRouter);
+app.use("/bookings", bookingsRouter);
 app.use("/", userRouter);
 
 app.use((req, res, next) => {
@@ -169,13 +211,15 @@ app.use((err, req, res, next) => {
     return next(err);
   }
   const { statusCode = 500, message = "Internal Server Error" } = err;
+  if (wantsJsonResponse(req)) {
+    return res.status(statusCode).json({ error: message, statusCode });
+  }
   res.status(statusCode).render("error.ejs", { statusCode, message });
 });
 
 if (require.main === module) {
   main()
     .then(() => {
-      console.log("Connected to DB");
       app.listen(port, () => {
         console.log(`Server is listening to port : ${port}`);
       });

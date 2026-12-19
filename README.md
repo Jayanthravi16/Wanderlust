@@ -36,22 +36,25 @@ A travel-stay discovery and listing app for exploring distinctive places, sharin
 
 </div>
 
+> **Architecture & System Design Deep Dive:**  
+> Want to understand how WanderLust prevents double-booking race conditions, verifies Razorpay payments cryptographically, handles 10-minute / 1-minute hold timers, and auto-refunds late payments? Read [`docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md`](./docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md).
+
 ## ✨ The idea
 
 Planning a trip often means searching across scattered listings and trying to work out whether a place is really right for the journey. **WanderLust brings stay discovery and community-created listings together in one simple place**: browse by destination or type of stay, see where a place is on a map, and learn from guest reviews.
 
 ### 💎 The USP
 
-WanderLust combines **category-led discovery, traveler-created stays, location-aware listing pages, and guest reviews** in a lightweight, approachable marketplace. It is designed to make it easy to go from “Where should I stay?” to finding a place that fits the kind of trip you have in mind.
-
-> **Scope note:** This project currently supports discovering, publishing, and reviewing stays. It does **not** implement reservations, availability calendars, payments, or booking management.
+WanderLust combines **category-led discovery, traveler-created stays, concurrency-safe date reservations, location-aware listing pages, and guest reviews** in a lightweight, approachable marketplace. It is designed to make it easy to go from “Where should I stay?” to checking availability and booking a place that fits your trip.
 
 ## 🌍 What you can do
 
 | Experience | What it includes |
 | --- | --- |
-| 🧭 Explore stays | Browse listing cards with a price-per-night and filter by stay category. |
+| 🧭 Explore stays | Browse listing cards with a price-per-day and filter by stay category. |
 | 🔎 Search destinations | Search listing titles, locations, and countries; combine a search with a category filter. |
+| 📅 Reserve a stay | Pick future dates on a themed availability calendar (booked dates disabled), view stay days and grand total, accept terms, and reserve with double-booking race-condition protection. |
+| 🧾 View my bookings | Track reservations, check-in/check-out windows, and totals under **My bookings** (all bookings are final with no cancellations or refunds). |
 | 🏡 Publish a stay | Signed-in users can add a listing with its details, category, price, location, and an image. |
 | ✏️ Manage your listing | Listing owners can edit or remove their own listings. |
 | 🗺️ Find it on the map | Listing detail pages show a Mapbox map marker based on the location's geocoded coordinates. |
@@ -66,24 +69,40 @@ WanderLust combines **category-led discovery, traveler-created stays, location-a
 
 ### Listings
 
-- Each listing has a title, description, category, price per night, location, country, image, owner, and geospatial coordinates.
+- Each listing has a title, description, category, price per day, location, country, image, owner, `bookingLockVersion`, and geospatial coordinates.
 - Listing images are required when creating a stay. Supported formats are **JPEG, PNG, GIF, WebP, and AVIF**, with a maximum upload size of **5 MB**.
 - The app geocodes the provided location with Mapbox and stores the resulting point coordinates with the listing.
 - A listing can only be edited or deleted by its owner.
 - Listing search checks the title, location, and country; search input is trimmed and limited to 100 characters.
 
+### Concurrency-safe bookings & idempotent payments
+
+- **Future-only themed availability calendar**: Signed-in non-owners select future dates on a custom themed popup calendar (`public/js/bookingCalendar.js`) where available future dates are selectable and already-reserved dates are marked in red and disabled.
+- **Fixed start/end-of-day timings**: No custom times are needed—check-in is fixed at **12:00 AM** (`00:00:00.000Z`) and check-out is fixed by **11:59 PM** (`23:59:59.999Z`) on the check-out date. Stay duration is inclusive of both dates (for example, booking from the 2nd to the 4th spans **3 days**, ending on the 4th by 11:59 PM), and the UI displays the total days and grand total before booking.
+- **ACID transaction double-booking protection**: `POST /bookings` runs inside a MongoDB ACID transaction (`session.withTransaction`), atomically incrementing `bookingLockVersion` on the parent `Listing` document to prevent Snapshot Isolation write skew and checking `Booking` overlaps (`checkIn <= existing.checkOut && checkOut >= existing.checkIn`). Simultaneous conflicting requests return `409 Conflict` so only one succeeds.
+- **Mode-aware hold timers & live countdown**:
+  - **`PAYMENT_MODE=razorpay`**: Reservations hold dates for **10 minutes**, displaying a live countdown timer on Booking Summary and enabling `"Complete payment"` shortcuts under **My bookings** for active Razorpay holds.
+  - **`PAYMENT_MODE=demo`**: Uses a lightweight **1-minute** hold with a 1-click sandbox checkout modal and no countdown clutter.
+- **Crash-safe expiry, mode isolation & auto-refunds**: Hold expiration (`expiresAt`) is persisted in MongoDB rather than RAM timers, enforced by `expireStaleBookings` on page/API reads with `Cache-Control: no-store`. If a payment arrives after a hold expires (or dates were taken), confirmation is rejected and an automated refund is initiated (`REFUND_REQUIRED` -> `REFUNDED`). Demo-mode (`order_demo_...`) and Razorpay orders are strictly isolated across mode switches.
+- **Idempotency & payment webhooks**: Supports `Idempotency-Key` request deduplication (`{ guest, idempotencyKey }` partial unique index), Razorpay Standard Web Checkout (`POST /bookings/:id/verify`), and raw-body HMAC-SHA256 webhook verification with `WebhookEvent` deduplication (`POST /webhooks/razorpay`).
+- **Non-refundable & no cancellation**: Users must accept the Terms & Conditions before submitting; cancellations are disabled in the UI and rejected by the backend (`DELETE /bookings/:id` returns `400`).
+
+> Full technical walkthrough, diagrams, and interview Q&A: [`docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md`](./docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md).
+
 ### Accounts and reviews
 
 - Accounts use a username, email address, and password. Passport Local Mongoose handles local authentication.
 - Account password changes and account deletion require the current password.
-- Account deletion also removes the account's listings and associated reviews.
+- Account deletion also removes the account's listings, reviews, and associated bookings.
 - Reviews require a **1–5** rating and a comment. Only the review's author can delete it.
-- Joi validates listing and review submissions on the server; browser forms also provide required-field validation.
+- Joi validates listing, review, and booking payloads on the server; browser forms also provide client-side validation.
 
-### Location and privacy
+### Location, security, and privacy
 
-- Listing pages display a map marker at the geocoded listing coordinates. The map popup notes that the exact location is provided after booking; **booking itself is not implemented**.
+- Listing pages display a map marker at the geocoded listing coordinates.
 - Sessions are stored in MongoDB. Session cookies are HTTP-only and configured for a seven-day lifetime.
+- HTTP security headers are enforced with `helmet` (including CSP for Mapbox, CDNs, and Razorpay plus `same-origin-allow-popups` COOP for Checkout), and `express-rate-limit` protects login, signup, search, and booking endpoints.
+- Server startup and the `/health` endpoint verify connectivity to both MongoDB and Supabase Storage (`verifySupabaseConnection`), returning `503 degraded` when storage is paused or unreachable so external monitors can keep free-tier buckets awake.
 
 ## 🧰 Tech stack
 
@@ -91,12 +110,15 @@ WanderLust combines **category-led discovery, traveler-created stays, location-a
 | --- | --- |
 | Runtime | Node.js **24.21.0** (declared project engine), CommonJS |
 | Server | Express **5**, EJS, EJS-Mate |
-| Data | MongoDB, Mongoose **9**, Connect-Mongo |
+| Data | MongoDB (Replica Set for ACID transactions), Mongoose **9**, Connect-Mongo |
 | Authentication | Passport **0.7**, Passport Local, Passport Local Mongoose |
 | Validation & feedback | Joi **18**, Connect-Flash, custom Express error middleware |
+| Security | Helmet **8**, Express Rate Limit **8** |
+| Payments | Razorpay SDK **2** (order/checkout & HMAC webhook verification) |
 | Images | Multer **2** in-memory uploads, Supabase Storage |
 | Geocoding & maps | Mapbox Geocoding SDK, Mapbox GL JS |
-| UI | EJS templates, custom CSS, Bootstrap CDN, Font Awesome, Plus Jakarta Sans |
+| UI | EJS templates, custom CSS & popup range calendar, Bootstrap CDN, Font Awesome, Plus Jakarta Sans |
+| Testing & CI | Jest **30**, Supertest **7**, MongoDB Memory Server (Replica Set), GitHub Actions |
 | Configuration | dotenv |
 
 ## 🚀 Get started
@@ -104,9 +126,10 @@ WanderLust combines **category-led discovery, traveler-created stays, location-a
 ### 1. Prerequisites
 
 - **Node.js 24.21.0** and npm
-- A MongoDB database (local or MongoDB Atlas)
+- A MongoDB **replica set** database (e.g., MongoDB Atlas, required for ACID booking transactions)
 - A Mapbox access token for geocoding and listing maps
 - A Supabase project and public Storage bucket for listing-image uploads
+- *(Optional, when enabling Razorpay checkout/webhooks)* Razorpay test API keys and webhook secret
 
 ### 2. Install dependencies
 
@@ -129,16 +152,25 @@ MAP_TOKEN=your-mapbox-access-token
 SUPABASE_URL=https://<project-ref>.supabase.co
 SUPABASE_SECRET_KEY=your-supabase-server-side-secret-key
 SUPABASE_STORAGE_BUCKET=listing-images
+
+# Optional: set PAYMENT_MODE=demo for KYC-free built-in checkout simulator, or use Razorpay credentials
+PAYMENT_MODE=demo
+RAZORPAY_KEY_ID=rzp_test_your_key_id
+RAZORPAY_KEY_SECRET=your_razorpay_key_secret
+RAZORPAY_WEBHOOK_SECRET=your_razorpay_webhook_secret
 ```
 
 | Variable | Required? | Purpose |
 | --- | --- | --- |
-| `MONGODB_URL` | Yes | MongoDB connection string for app data and sessions. |
+| `MONGODB_URL` | Yes | MongoDB replica set connection string for app data, bookings/transactions, and sessions. |
 | `SECRET` | Yes | Signs and encrypts session data. Use a strong, private value. |
 | `MAP_TOKEN` | For geocoding and maps | Mapbox access token; used to geocode listing locations and render maps. |
 | `SUPABASE_URL` | For image uploads | Supabase project URL. |
 | `SUPABASE_SECRET_KEY` | For image uploads | Server-side Supabase key. The app also accepts the legacy `SUPABASE_SERVICE_ROLE_KEY` name. **Never expose this key in browser code or commit it.** |
 | `SUPABASE_STORAGE_BUCKET` | Optional | Storage bucket name; defaults to `listing-images`. Configure the bucket for public image URLs, which the app uses to display uploaded listing photos. |
+| `PAYMENT_MODE` | Optional | Set to `demo` for the built-in 1-click checkout simulator (1-minute hold); defaults to `razorpay` (10-minute hold + live countdown). |
+| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | Optional (when `PAYMENT_MODE=razorpay`) | Razorpay test/live API credentials used to create orders and verify checkout signatures. |
+| `RAZORPAY_WEBHOOK_SECRET` | Optional (when webhooks enabled) | Secret used to verify `x-razorpay-signature` HMAC-SHA256 headers on `/webhooks/razorpay`. |
 | `PORT` | Optional | HTTP port; defaults to `8080`. |
 
 Keep `.env` private; it is ignored by Git. Never paste real keys or database credentials into source control.
@@ -165,32 +197,37 @@ node init/index.js
 
 ```text
 .
-├── app.js                 # Express app, middleware, session setup, route mounting
-├── controllers/           # Listing, account, and review request handlers
-├── init/                  # Optional sample listing data and seed script
-├── models/                # Mongoose User, Listing, and Review models
+├── .github/workflows/ci.yml # GitHub Actions CI pipeline (MongoDB 7 Replica Set + Jest)
+├── docs/                    # Architecture & interview deep-dive documentation
+├── app.js                   # Express app, Helmet, raw webhook mount, session, route mounting
+├── controllers/             # Listing, booking, webhook, account, and review handlers
+├── init/                    # Optional sample listing data and seed script
+├── models/                  # Mongoose User, Listing, Review, Booking, and WebhookEvent models
 ├── public/
-│   ├── css/                # Application styles
-│   └── js/                 # Browser behavior and Mapbox map
-├── routes/                # Listing, account, and review routes
-├── utils/                 # Search, categories, uploads, async/error helpers
-├── views/                 # EJS pages, layouts, and shared partials
-├── middleware.js          # Authentication and ownership checks
-├── schema.js              # Joi request schemas
-└── package.json           # Dependencies and Node.js engine
+│   ├── css/                 # Application, calendar, and booking styles
+│   └── js/                  # Browser validation, Mapbox map, booking calendar, and Razorpay checkout
+├── routes/                  # Listing, booking, webhook, account, and review routes
+├── tests/                   # Jest + Supertest integration & concurrency test suite
+├── utils/                   # Booking dates/service, Razorpay client, rate limiters, search, upload helpers
+├── views/                   # EJS pages (listings, bookings, users), layouts, and shared partials
+├── jest.config.js           # Jest test runner configuration
+├── middleware.js            # Authentication and ownership checks
+├── schema.js                # Joi request schemas
+└── package.json             # Dependencies and Node.js engine
 ```
 
 ## 🛡️ Important implementation details
 
-- Protected actions redirect unauthenticated visitors to sign in.
-- Listing changes are restricted to the listing owner; review deletion is restricted to the review author.
+- Protected actions redirect unauthenticated visitors to sign in (or return `401` for JSON API clients).
+- Listing changes are restricted to the listing owner; review deletion is restricted to the review author; booking access is restricted to the booking guest.
+- Concurrent `POST /bookings` requests serialize on the listing inside a MongoDB ACID transaction to prevent double-booking race conditions.
+- Booking dates, listing payloads, and review payloads are validated on the server with Joi and date-range helpers.
 - Uploaded image size and MIME type are checked before storage.
-- Listing and review payloads are validated on the server.
 - MongoDB connection and session secret are required at startup; image storage credentials are needed when uploading listing images.
 
 ## 🧭 Current status
 
-This is an actively evolving project. Automated integration tests (`npm test`) cover authentication guards, Joi payload validation, ownership authorization, HTTP security headers (`helmet`), and route rate limiting (`express-rate-limit`), and run automatically in GitHub Actions CI.
+This is an actively evolving project. Automated integration tests (`npm test` — **25 passing tests**) cover authentication guards, Joi payload validation, ownership authorization, 10-way concurrent booking race-condition safety (`1 x 201`, `9 x 409`), disjoint same-listing concurrent bookings, `Idempotency-Key` retries, Razorpay Checkout & webhook HMAC verification + deduplication, expired hold transitions + automated late-payment refunds, dual `razorpay`/`demo` checkout modes, `/health` MongoDB + Supabase connectivity checks, HTTP security headers (`helmet`), and route rate limiting (`express-rate-limit`), running automatically against a MongoDB 7 replica set in GitHub Actions CI.
 
 ---
 
