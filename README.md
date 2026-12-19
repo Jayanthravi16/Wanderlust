@@ -75,19 +75,35 @@ WanderLust combines **category-led discovery, traveler-created stays, concurrenc
 - A listing can only be edited or deleted by its owner.
 - Listing search checks the title, location, and country; search input is trimmed and limited to 100 characters.
 
-### Concurrency-safe bookings & idempotent payments
+### Bookings & Razorpay Payment Integration
 
 - **Future-only themed availability calendar**: Signed-in non-owners select future dates on a custom themed popup calendar (`public/js/bookingCalendar.js`) where available future dates are selectable and already-reserved dates are marked in red and disabled.
-- **Fixed start/end-of-day timings**: No custom times are needed—check-in is fixed at **12:00 AM** (`00:00:00.000Z`) and check-out is fixed by **11:59 PM** (`23:59:59.999Z`) on the check-out date. Stay duration is inclusive of both dates (for example, booking from the 2nd to the 4th spans **3 days**, ending on the 4th by 11:59 PM), and the UI displays the total days and grand total before booking.
+- **Fixed start/end-of-day timings**: No custom times are needed—check-in is fixed at **12:00 AM** (`00:00:00.000Z`) and check-out is fixed by **11:59 PM** (`23:59:59.999Z`) on the check-out date. Stay duration is inclusive of both dates (for example, booking from the 2nd to the 4th spans **3 days**, ending on the 4th by 11:59 PM), and the UI displays total days and grand total before reservation.
 - **ACID transaction double-booking protection**: `POST /bookings` runs inside a MongoDB ACID transaction (`session.withTransaction`), atomically incrementing `bookingLockVersion` on the parent `Listing` document to prevent Snapshot Isolation write skew and checking `Booking` overlaps (`checkIn <= existing.checkOut && checkOut >= existing.checkIn`). Simultaneous conflicting requests return `409 Conflict` so only one succeeds.
+- **Razorpay Standard Checkout & server-side verification**:
+  - **Order creation (`POST /bookings`)**: Server computes `days * listing.price` (>= `100` paise minimum), creates the Razorpay order *outside* the DB lock (releasing the hold to `CANCELLED` if Razorpay fails), and passes only `RAZORPAY_KEY_ID` to the browser (`RAZORPAY_KEY_SECRET` never leaves the server).
+  - **Sync checkout verification (`POST /bookings/:id/verify`)**: Verifies `HMAC-SHA256(razorpay_order_id + "|" + razorpay_payment_id, RAZORPAY_KEY_SECRET)` in constant time (`crypto.timingSafeEqual`) before atomically confirming and persisting `transactionId` and `paidAt`.
+  - **Async webhook confirmation (`POST /webhooks/razorpay`)**: Mounted before `express.json()` with `express.raw({ type: "application/json" })` to verify raw-byte `x-razorpay-signature` headers against `RAZORPAY_WEBHOOK_SECRET`, handling `payment.captured` and `payment.failed` atomically alongside `WebhookEvent` deduplication (`{ eventId }` unique index).
 - **Mode-aware hold timers & live countdown**:
-  - **`PAYMENT_MODE=razorpay`**: Reservations hold dates for **10 minutes**, displaying a live countdown timer on Booking Summary and enabling `"Complete payment"` shortcuts under **My bookings** for active Razorpay holds.
-  - **`PAYMENT_MODE=demo`**: Uses a lightweight **1-minute** hold with a 1-click sandbox checkout modal and no countdown clutter.
-- **Crash-safe expiry, mode isolation & auto-refunds**: Hold expiration (`expiresAt`) is persisted in MongoDB rather than RAM timers, enforced by `expireStaleBookings` on page/API reads with `Cache-Control: no-store`. If a payment arrives after a hold expires (or dates were taken), confirmation is rejected and an automated refund is initiated (`REFUND_REQUIRED` -> `REFUNDED`). Demo-mode (`order_demo_...`) and Razorpay orders are strictly isolated across mode switches.
-- **Idempotency & payment webhooks**: Supports `Idempotency-Key` request deduplication (`{ guest, idempotencyKey }` partial unique index), Razorpay Standard Web Checkout (`POST /bookings/:id/verify`), and raw-body HMAC-SHA256 webhook verification with `WebhookEvent` deduplication (`POST /webhooks/razorpay`).
-- **Non-refundable & no cancellation**: Users must accept the Terms & Conditions before submitting; cancellations are disabled in the UI and rejected by the backend (`DELETE /bookings/:id` returns `400`).
+  - **`PAYMENT_MODE=razorpay`** *(default)*: Reservations hold dates for **10 minutes**, display a live `MM:SS` countdown timer on **Booking Summary**, and show `"Complete payment"` shortcuts under **My bookings** exclusively for active Razorpay orders.
+  - **`PAYMENT_MODE=demo`**: Uses a lightweight **1-minute** hold with a KYC-free 1-click sandbox modal (`POST /bookings/:id/demo-pay`) and no countdown clutter. Demo (`order_demo_...`) and Razorpay orders are strictly isolated across mode switches.
+- **Crash-safe expiry & automatic late-payment refunds**: Hold deadlines (`expiresAt`) are persisted in MongoDB rather than RAM timers and enforced by `expireStaleBookings` on page/API reads with `Cache-Control: no-store`. If a payment captures after a hold expires (or dates were rebooked), confirmation is blocked and an automatic refund is triggered (`REFUND_REQUIRED` -> `REFUNDED` with `refundId`).
+- **Idempotency & no-cancellation policy**: Supports `Idempotency-Key` request deduplication (`{ guest, idempotencyKey }` partial unique index, returning `410 Gone` if already expired). Users must accept Terms & Conditions before reserving; cancellations are rejected (`DELETE /bookings/:id` returns `400`).
 
-> Full technical walkthrough, diagrams, and interview Q&A: [`docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md`](./docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md).
+#### Booking, Payment & Health Endpoints
+
+| Method & Route | Auth / Guard | Purpose |
+| --- | --- | --- |
+| `GET /bookings` | `isLoggedIn` | View guest's booking history (auto-expires stale holds; shows `"Complete payment"` only in active `razorpay` mode) |
+| `POST /bookings` | `isLoggedIn`, `bookingLimiter`, Joi | Acquire listing write lock, check overlaps, create hold, and initiate Razorpay/Demo order |
+| `GET /bookings/:id` | `isLoggedIn` (owner guest) | Booking summary with Razorpay Checkout / Demo Pay button and live 10-min countdown (in Razorpay mode) |
+| `POST /bookings/:id/verify` | `isLoggedIn`, Joi | Constant-time `HMAC-SHA256` verification of Razorpay checkout payment |
+| `POST /bookings/:id/demo-pay` | `isLoggedIn`, Joi | Simulated 1-click payment completion/decline when `PAYMENT_MODE=demo` |
+| `DELETE /bookings/:id` | `isLoggedIn` | Disabled policy endpoint — always returns `400` (non-refundable) |
+| `POST /webhooks/razorpay` | Raw JSON + `x-razorpay-signature` | Idempotent webhook listener for `payment.captured` and `payment.failed` |
+| `GET /health` | Public | Verifies MongoDB (`db`) and Supabase Storage (`supabase`) connectivity (`200 ok` / `503 degraded`) |
+
+> Full technical walkthrough, sequence/state diagrams, and interview Q&A: [`docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md`](./docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md).
 
 ### Accounts and reviews
 
@@ -215,6 +231,26 @@ node init/index.js
 ├── schema.js                # Joi request schemas
 └── package.json             # Dependencies and Node.js engine
 ```
+
+## ⚙️ CI/CD Pipeline & Deployment
+
+### GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))
+
+Every `push` and `pull_request` automatically runs the `Integration Tests` workflow on `ubuntu-latest`:
+
+1. **Node.js Setup:** Installs Node **`24.21.0`** with npm caching and runs `npm ci` against [`package-lock.json`](./package-lock.json).
+2. **Ephemeral MongoDB 7 Replica Set (`rs0`):** Spins up `mongo:7 --replSet rs0 --bind_ip_all` in Docker, initializes the single-node replica set (`rs.initiate`), and waits until `rs.hello().isWritablePrimary` is `true` so real WiredTiger multi-document ACID transactions execute cleanly in CI.
+3. **Integration Test Execution (`npm test`):** Runs Jest (`jest --runInBand`) with Supertest across **25 critical-path tests**:
+   - **Auth & Ownership (`Tests 1–5, 11–14`):** `isLoggedIn`, `isListingOwner`, `isReviewAuthor` authorization boundaries.
+   - **Payload Validation (`Tests 6–10`):** Joi validation for listings, image rules, and reviews.
+   - **Concurrency, Bookings & Razorpay (`Tests 15–24`):** 10-way simultaneous `POST /bookings` race test (`1 × 201`, `9 × 409`), disjoint concurrent bookings on the same listing, inclusive UTC date rules, `Idempotency-Key` replays, Checkout & Webhook `HMAC-SHA256` verification + deduplication, gateway failure rollbacks, `/health` MongoDB + Supabase checks, 10-min/1-min hold expiry & auto-refunds, and `PAYMENT_MODE=demo` isolation.
+   - **Security (`Test 25`):** Helmet HTTP security headers (CSP/COOP) and `express-rate-limit` (`429` enforcement).
+
+### Production Hosting & Health Monitoring (Render)
+
+- **Git-Connected CD:** Pushing to `main` triggers Render's build (`npm install` / `npm ci`) and start (`npm start` -> `node app.js`) deployment behind Render's reverse proxy (`trust proxy` enabled when `NODE_ENV=production`).
+- **Startup & `/health` Gate:** Server boot verifies both MongoDB (`MONGODB_URL`) and Supabase Storage (`verifySupabaseConnection`), and `/health` monitors both services so free-tier Supabase storage stays awake and paused projects surface immediately (`503 degraded`).
+- **Production Razorpay Webhooks:** Point Razorpay's Dashboard webhook (`payment.captured`, `payment.failed`) to `https://<your-render-domain>/webhooks/razorpay` with matching `RAZORPAY_WEBHOOK_SECRET`.
 
 ## 🛡️ Important implementation details
 
