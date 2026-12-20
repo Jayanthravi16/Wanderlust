@@ -1,0 +1,94 @@
+<% layout("/layouts/boilerplate") %>
+
+<main class="owner-dashboard">
+    <header class="owner-page-header">
+        <div>
+            <h1 class="listing-form-heading">Owner dashboard</h1>
+            <p class="signup-intro">Manage your stays, inspect pricing, and track upcoming guest handovers.</p>
+        </div>
+        <div class="owner-header-actions">
+            <a class="listing-submit owner-add-btn" href="/listings/new">+ Add new listing</a>
+        </div>
+    </header>
+
+    <nav class="owner-tabs" aria-label="Owner management sections">
+        <a class="owner-tab is-active" href="/owner/listings" aria-current="page">
+            My listings (<%= stats.totalListings %>)
+        </a>
+        <a class="owner-tab" href="/owner/bookings">
+            Bookings by listing (<%= stats.upcomingOrActiveCount %> upcoming / active)
+        </a>
+    </nav>
+
+    <section class="owner-stats-grid" aria-label="Portfolio summary">
+        <article class="owner-stat-card">
+            <span class="owner-stat-label">Active listings</span>
+            <strong class="owner-stat-value"><%= stats.totalListings %></strong>
+        </article>
+        <article class="owner-stat-card">
+            <span class="owner-stat-label">Upcoming / active stays</span>
+            <strong class="owner-stat-value"><%= stats.upcomingOrActiveCount %></strong>
+        </article>
+        <article class="owner-stat-card">
+            <span class="owner-stat-label">Total confirmed stays</span>
+            <strong class="owner-stat-value"><%= stats.confirmedCount %></strong>
+        </article>
+        <article class="owner-stat-card">
+            <span class="owner-stat-label">Confirmed earnings</span>
+            <strong class="owner-stat-value">&#8377;<%= stats.totalRevenue.toLocaleString("en-IN") %></strong>
+        </article>
+    </section>
+
+    <section class="owner-listings-grid" aria-label="Your listings">
+        <% for (const listing of listings) { %>
+            <% const entry = statsByListingId[String(listing._id)] || { confirmedCount: 0, upcomingOrActiveCount: 0, pendingCount: 0, nextHandoverDate: null }; %>
+            <article class="owner-listing-card">
+                <a class="owner-listing-thumb-link" href="/listings/<%= listing._id %>">
+                    <img
+                        src="<%= listing.image && listing.image.url ? listing.image.url : '' %>"
+                        alt="<%= listing.title %>"
+                        class="owner-listing-thumb"
+                    >
+                </a>
+                <div class="owner-listing-body">
+                    <div class="owner-listing-top">
+                        <h2 class="owner-listing-title">
+                            <a href="/listings/<%= listing._id %>"><%= listing.title %></a>
+                        </h2>
+                        <span class="owner-listing-price">&#8377;<%= Number(listing.price || 0).toLocaleString("en-IN") %> / day</span>
+                    </div>
+                    <p class="owner-listing-meta">
+                        <%= listing.location %>, <%= listing.country %> &middot; <%= listing.category %>
+                    </p>
+
+                    <div class="owner-listing-badges">
+                        <span class="owner-pill <%= entry.upcomingOrActiveCount > 0 ? 'is-highlight' : '' %>">
+                            <%= entry.upcomingOrActiveCount %> upcoming / active
+                        </span>
+                        <span class="owner-pill"><%= entry.confirmedCount %> total confirmed</span>
+                        <% if (entry.nextHandoverDate) { %>
+                            <span class="owner-pill">Next check-in: <%= entry.nextHandoverDate.toISOString().slice(0, 10) %></span>
+                        <% } %>
+                    </div>
+
+                    <div class="owner-listing-actions">
+                        <a class="listing-action listing-action-edit" href="/owner/bookings#listing-<%= listing._id %>">
+                            View bookings
+                        </a>
+                        <a class="listing-action listing-action-edit" href="/listings/<%= listing._id %>/edit">
+                            Edit
+                        </a>
+                        <form
+                            class="owner-delete-form"
+                            action="/listings/<%= listing._id %>?_method=DELETE"
+                            method="post"
+                            data-confirm-message="Delete '<%= listing.title %>' and its associated reviews and bookings?"
+                        >
+                            <button class="listing-action listing-action-delete" type="submit">Delete</button>
+                        </form>
+                    </div>
+                </div>
+            </article>
+        <% } %>
+    </section>
+</main>

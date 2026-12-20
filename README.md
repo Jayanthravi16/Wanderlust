@@ -41,7 +41,7 @@ A travel-stay discovery and listing app for exploring distinctive places, sharin
 - **Concurrency-Safe Bookings (ACID + Write-Skew Lock):** Serializes overlapping reservations on the parent `Listing.bookingLockVersion` inside MongoDB WiredTiger transactions, eliminating Snapshot Isolation phantom double-bookings (`1 × 201 Created`, `9 × 409 Conflict` in Jest; `1 × 201`, `19 × 409` under a `20-VU` k6 spike).
 - **Cryptographic Payment Proof & Dual Idempotency:** Combines Razorpay Standard Checkout (`POST /bookings/:id/verify`) with raw-body async webhooks (`POST /webhooks/razorpay`), verified via constant-time `HMAC-SHA256` (`crypto.timingSafeEqual`) alongside `Idempotency-Key` request deduplication and atomic `WebhookEvent` tracking.
 - **Crash-Safe Holds, Automated Refunds & Observability:** Persisted `expiresAt` timers (`10-min` Razorpay countdown / `1-min` Demo) survive restarts with auto-refund compensation (`REFUND_REQUIRED` -> `REFUNDED`), paired with Pino structured JSON logging (`X-Request-Id` correlation + secret redaction) and `/health` MongoDB + Supabase checks.
-- **Containerized Stack, 26-Test CI & k6 Load Benchmarks:** Includes a non-root `Dockerfile`, `docker-compose.yml` (MongoDB 7 Replica Set `rs0`), GitHub Actions CI running **26 integration tests**, and a 3-scenario `k6` benchmark achieving **`48.81 req/s`** (`0.00%` failures across `1,128` requests; SSR browse `p95 = 363.88 ms`).
+- **Containerized Stack, 28-Test CI & GHCR Publishing:** Includes a non-root `Dockerfile`, `docker-compose.yml` (MongoDB 7 Replica Set `rs0`), GitHub Actions CI running **28 integration tests** and publishing Docker packages to GitHub Container Registry (`ghcr.io`), and a 3-scenario `k6` benchmark (`48.81 req/s`, `0.00%` failures across `1,128` requests; SSR browse `p95 = 363.88 ms`).
 
 > **Architecture & System Design Deep Dive:** [`docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md`](./docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md) — sequence diagrams, WiredTiger locking internals, and 12 interview Q&As.
 
@@ -62,7 +62,8 @@ WanderLust combines **category-led discovery, traveler-created stays, concurrenc
 | 📅 Reserve a stay | Pick future dates on a themed availability calendar (booked dates disabled), view stay days and grand total, accept terms, and reserve with double-booking race-condition protection. |
 | 🧾 View my bookings | Track reservations, check-in/check-out windows, and totals under **My bookings** (all bookings are final with no cancellations or refunds). |
 | 🏡 Publish a stay | Signed-in users can add a listing with its details, category, price, location, and an image. |
-| ✏️ Manage your listing | Listing owners can edit or remove their own listings. |
+| ✏️ Manage your listing | Listing owners can edit or remove their own listings from the stay page or the **My listings** dashboard. |
+| 🔔 Owner hub & alerts | Listing owners get profile-menu links to **My listings** and **Stay bookings** (grouped per stay for handover prep) plus a navbar notification bell for confirmed guest bookings. |
 | 🗺️ Find it on the map | Listing detail pages show a Mapbox map marker based on the location's geocoded coordinates. |
 | ⭐ Share an experience | Signed-in users can leave a comment and a 1–5 star review; review authors can delete their own reviews. |
 | 👤 Manage your account | Sign up, log in, log out, change your password, or delete your account. |
@@ -107,7 +108,18 @@ WanderLust combines **category-led discovery, traveler-created stays, concurrenc
 | `POST /bookings/:id/demo-pay` | `isLoggedIn`, Joi | Simulated 1-click payment completion/decline when `PAYMENT_MODE=demo` |
 | `DELETE /bookings/:id` | `isLoggedIn` | Disabled policy endpoint — always returns `400` (non-refundable) |
 | `POST /webhooks/razorpay` | Raw JSON + `x-razorpay-signature` | Idempotent webhook listener for `payment.captured` and `payment.failed` |
+| `GET /owner/listings` | `isLoggedIn`, `isHostOwner` | Owner-only listing portfolio view with confirmed counts and edit/delete actions |
+| `GET /owner/bookings` | `isLoggedIn`, `isHostOwner` | Bookings grouped per owned listing with handover phases (`?filter=all\|upcoming\|confirmed\|past`) |
+| `POST /owner/notifications/:id/read` | `isLoggedIn`, `isHostOwner` | Marks a single confirmed-booking alert as read (`403` for other hosts) |
+| `POST /owner/notifications/read-all` | `isLoggedIn`, `isHostOwner` | Marks all unread booking notifications for the signed-in owner as read |
 | `GET /health` | Public | Verifies MongoDB (`db`) and Supabase Storage (`supabase`) connectivity (`200 ok` / `503 degraded`) |
+
+### Owner Management, Grouped Handover Bookings & Notifications
+
+- **Owner-only access & uncluttered navbar**: Navigation links (`My listings`, `Stay bookings`) live inside the profile avatar dropdown and the notification bell renders in the navbar **only** when `currUser` owns at least one listing (`isListingOwnerHost`); `/owner/*` routes return `403` for non-owners.
+- **Dedicated listing management (`/owner/listings`)**: Shows portfolio metrics (active stays, upcoming/active bookings, total confirmed stays, confirmed earnings) and quick links to view bookings, edit, or delete each owned stay.
+- **Handover-ready grouped bookings (`/owner/bookings`)**: Organizes reservations by listing with guest contact info (`username`, `email`), fixed `12:00 AM`–`11:59 PM` handover dates, transaction IDs, status filters (`upcoming`, `confirmed`, `past`), and live handover phase badges.
+- **Deduplicated booking notifications (`OwnerNotification`)**: Triggered idempotently once a booking confirms (`{ booking, type }` unique index) so hosts see unread alerts in the navbar bell without duplicate noise on webhook/checkout retries or expired holds.
 
 > Full technical walkthrough, sequence/state diagrams, and interview Q&A: [`docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md`](./docs/BOOKING_AND_PAYMENTS_ARCHITECTURE.md).
 
@@ -115,7 +127,7 @@ WanderLust combines **category-led discovery, traveler-created stays, concurrenc
 
 - Accounts use a username, email address, and password. Passport Local Mongoose handles local authentication.
 - Account password changes and account deletion require the current password.
-- Account deletion also removes the account's listings, reviews, and associated bookings.
+- Account deletion also removes the account's listings, reviews, bookings, and owner notifications.
 - Reviews require a **1–5** rating and a comment. Only the review's author can delete it.
 - Joi validates listing, review, and booking payloads on the server; browser forms also provide client-side validation.
 
@@ -247,16 +259,16 @@ node init/index.js
 ├── docs/                    # Architecture & interview deep-dive documentation
 ├── load-tests/              # k6 3-scenario load test & benchmark data seeder
 ├── app.js                   # Express app, Helmet, Pino HTTP logger, raw webhook mount, routes
-├── controllers/             # Listing, booking, webhook, account, and review handlers
+├── controllers/             # Listing, booking, owner, webhook, account, and review handlers
 ├── init/                    # Optional sample listing data and seed script
-├── models/                  # Mongoose User, Listing, Review, Booking, and WebhookEvent models
+├── models/                  # Mongoose User, Listing, Review, Booking, WebhookEvent, OwnerNotification
 ├── public/
-│   ├── css/                 # Application, calendar, and booking styles
-│   └── js/                  # Browser validation, Mapbox map, booking calendar, and Razorpay checkout
-├── routes/                  # Listing, booking, webhook, account, and review routes
+│   ├── css/                 # Application, calendar, booking, and owner dashboard styles
+│   └── js/                  # Browser validation, Mapbox, booking calendar, checkout & notifications
+├── routes/                  # Listing, booking, owner, webhook, account, and review routes
 ├── tests/                   # Jest + Supertest integration & concurrency test suite
-├── utils/                   # Booking dates/service, Razorpay client, rate limiters, search, upload helpers
-├── views/                   # EJS pages (listings, bookings, users), layouts, and shared partials
+├── utils/                   # Booking dates/service, Razorpay client, Pino logger, rate limiters, upload
+├── views/                   # EJS pages (listings, bookings, owner, users), layouts, and partials
 ├── jest.config.js           # Jest test runner configuration
 ├── middleware.js            # Authentication and ownership checks
 ├── schema.js                # Joi request schemas
@@ -267,15 +279,21 @@ node init/index.js
 
 ### GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))
 
-Every `push` and `pull_request` automatically runs the `Integration Tests` workflow on `ubuntu-latest`:
+Every `push` and `pull_request` automatically runs the CI workflow on `ubuntu-latest`:
 
-1. **Node.js Setup:** Installs Node **`24.21.0`** with npm caching and runs `npm ci` against [`package-lock.json`](./package-lock.json).
+1. **Node.js Setup (`test` job):** Installs Node **`24.21.0`** with npm caching and runs `npm ci` against [`package-lock.json`](./package-lock.json).
 2. **Ephemeral MongoDB 7 Replica Set (`rs0`):** Spins up `mongo:7 --replSet rs0 --bind_ip_all` in Docker, initializes the single-node replica set (`rs.initiate`), and waits until `rs.hello().isWritablePrimary` is `true` so real WiredTiger multi-document ACID transactions execute cleanly in CI.
-3. **Integration Test Execution (`npm test`):** Runs Jest (`jest --runInBand`) with Supertest across **26 critical-path tests**:
+3. **Integration Test Execution (`npm test`):** Runs Jest (`jest --runInBand`) with Supertest across **28 critical-path tests**:
    - **Auth & Ownership (`Tests 1–5, 11–14`):** `isLoggedIn`, `isListingOwner`, `isReviewAuthor` authorization boundaries.
    - **Payload Validation (`Tests 6–10`):** Joi validation for listings, image rules, and reviews.
    - **Concurrency, Bookings & Razorpay (`Tests 15–24`):** 10-way simultaneous `POST /bookings` race test (`1 × 201`, `9 × 409`), disjoint concurrent bookings on the same listing, inclusive UTC date rules, `Idempotency-Key` replays, Checkout & Webhook `HMAC-SHA256` verification + deduplication, gateway failure rollbacks, `/health` MongoDB + Supabase checks, 10-min/1-min hold expiry & auto-refunds, and `PAYMENT_MODE=demo` isolation.
-   - **Security & Observability (`Tests 25–26`):** Helmet HTTP security headers (CSP/COOP), `express-rate-limit` (`429` enforcement), and Pino structured logging (`X-Request-Id` correlation & sensitive field redaction).
+   - **Owner Dashboard & Notifications (`Tests 25–26`):** Owner-only isolation for `/owner/listings`, listing-grouped `/owner/bookings`, and deduplicated booking alerts with mark-read & cascade deletion.
+   - **Security & Observability (`Tests 27–28`):** Pino structured logging (`X-Request-Id` & redaction), Helmet HTTP security headers (CSP/COOP), and `express-rate-limit` (`429` enforcement).
+4. **Docker Image Build & GHCR Publish (`publish` job on `main`):** After `test` succeeds on a push to `main`, logs into `ghcr.io` with `GITHUB_TOKEN` (`packages: write`), builds [`Dockerfile`](./Dockerfile) with Buildx, and publishes both `:latest` and `:sha-<commit>` tags to `ghcr.io/jayanthravi16/wanderlust`:
+
+```bash
+docker pull ghcr.io/jayanthravi16/wanderlust:latest
+```
 
 ### Production Hosting & Health Monitoring (Render)
 
@@ -292,9 +310,29 @@ Every `push` and `pull_request` automatically runs the `Integration Tests` workf
 - Uploaded image size and MIME type are checked before storage.
 - MongoDB connection and session secret are required at startup; image storage credentials are needed when uploading listing images.
 
+## 🛣️ Roadmap & Future Upgrades
+
+### Completed Phases
+
+- **✅ Concurrency-Safe Bookings & Idempotent Payments (Phase 1):** Per-listing WiredTiger write-skew lock (`Listing.bookingLockVersion`) inside MongoDB ACID transactions, `Idempotency-Key` request deduplication, Razorpay Checkout & raw-body `HMAC-SHA256` webhooks (`WebhookEvent`), crash-safe `10-min` / `1-min` holds, auto-refunds, owner booking dashboard + notifications, and a 10-way concurrency test in CI.
+- **✅ Containerization, Observability & Initial `k6` Benchmark (Phase 4 Core):** Non-root `Dockerfile`, `docker-compose.yml` (`app` + `mongo:7 rs0`), automated GHCR package publishing, Pino structured logging (`X-Request-Id` + secret redaction), `/health` MongoDB + Supabase checks, and `k6` benchmarking (`48.81 req/s`, `0.00%` error rate across 28 concurrent VUs).
+
+### Planned Next Upgrades (Future Scope)
+
+- **🔜 Redis Caching & Horizontal Scalability:**
+  - Add Redis to `docker-compose.yml` and implement a **cache-aside** strategy with TTLs for `GET /listings` feeds and `GET /listings/:id` detail pages, with explicit invalidation on `POST`/`PUT`/`DELETE`.
+  - Migrate `express-rate-limit` (`rate-limit-redis`) and session/cache state (`connect-redis`) to Redis so multiple horizontal Node.js instances enforce shared rate limits cleanly.
+  - Benchmark `GET /listings` `p50`/`p95` latency before and after Redis caching.
+- **🔜 `2dsphere` Geospatial Search & Query Profiling:**
+  - Add a MongoDB **`2dsphere` index** on `Listing.geometry` to power distance queries (`$near`, e.g., *"stays within 10 km"*) and interactive map-viewport bounding-box filtering (`$geoWithin`).
+  - Add compound indexes for combined category/price filters and profile `COLLSCAN` vs. `IXSCAN` via `explain("executionStats")` on a `10,000+` seeded listing dataset.
+- **🔜 Async Background Job Queue (`BullMQ + Redis`) & Higher-Scale Load Benchmarks:**
+  - Offload heavy or slow tasks — such as `sharp` image compression/resizing before Supabase uploads and transactional booking confirmation emails — to **BullMQ** workers so the Express event loop stays non-blocking.
+  - Extend the `k6` load benchmark with Redis + BullMQ enabled to measure `p99` latency and sustained RPS at **100–200 concurrent virtual users**.
+
 ## 🧭 Current status
 
-This is an actively evolving project. Automated integration tests (`npm test` — **26 passing tests**) cover authentication guards, Joi payload validation, ownership authorization, 10-way concurrent booking race-condition safety (`1 x 201`, `9 x 409`), disjoint same-listing concurrent bookings, `Idempotency-Key` retries, Razorpay Checkout & webhook HMAC verification + deduplication, expired hold transitions + automated late-payment refunds, dual `razorpay`/`demo` checkout modes, `/health` MongoDB + Supabase connectivity checks, HTTP security headers (`helmet`), route rate limiting (`express-rate-limit`), and Pino structured logging (`X-Request-Id` + redaction), running automatically against a MongoDB 7 replica set in GitHub Actions CI.
+This is an actively evolving project. Automated integration tests (`npm test` — **28 passing tests**) cover authentication guards, Joi payload validation, ownership authorization, 10-way concurrent booking race-condition safety (`1 x 201`, `9 x 409`), disjoint same-listing concurrent bookings, `Idempotency-Key` retries, Razorpay Checkout & webhook HMAC verification + deduplication, expired hold transitions + automated late-payment refunds, dual `razorpay`/`demo` checkout modes, owner-only listing management & booking notifications, `/health` MongoDB + Supabase connectivity checks, Pino structured logging (`X-Request-Id` + redaction), HTTP security headers (`helmet`), and route rate limiting (`express-rate-limit`), running automatically against a MongoDB 7 replica set in GitHub Actions CI before building and publishing the container image to GHCR.
 
 ---
 

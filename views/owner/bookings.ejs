@@ -1,0 +1,107 @@
+<% layout("/layouts/boilerplate") %>
+
+<main class="owner-dashboard">
+    <header class="owner-page-header">
+        <div>
+            <h1 class="listing-form-heading">Bookings by listing</h1>
+            <p class="signup-intro">Inspect reservations grouped by each property so you can prepare stay handovers on time.</p>
+        </div>
+        <div class="owner-header-actions">
+            <a class="listing-action listing-action-edit" href="/owner/listings">Manage listings</a>
+        </div>
+    </header>
+
+    <nav class="owner-tabs" aria-label="Owner management sections">
+        <a class="owner-tab" href="/owner/listings">
+            My listings (<%= totalListings %>)
+        </a>
+        <a class="owner-tab is-active" href="/owner/bookings" aria-current="page">
+            Bookings by listing (<%= totalUpcomingOrActive %> upcoming / active)
+        </a>
+    </nav>
+
+    <div class="owner-filter-bar" role="navigation" aria-label="Filter owner bookings">
+        <a class="owner-filter-chip <%= filter === 'all' ? 'is-active' : '' %>" href="/owner/bookings?filter=all">All bookings</a>
+        <a class="owner-filter-chip <%= filter === 'upcoming' ? 'is-active' : '' %>" href="/owner/bookings?filter=upcoming">Upcoming &amp; active handovers</a>
+        <a class="owner-filter-chip <%= filter === 'confirmed' ? 'is-active' : '' %>" href="/owner/bookings?filter=confirmed">Confirmed only</a>
+        <a class="owner-filter-chip <%= filter === 'past' ? 'is-active' : '' %>" href="/owner/bookings?filter=past">Past &amp; closed</a>
+    </div>
+
+    <div class="owner-groups-list">
+        <% for (const group of groups) { %>
+            <section class="owner-group-card" id="listing-<%= group.listing._id %>" aria-labelledby="group-title-<%= group.listing._id %>">
+                <header class="owner-group-header">
+                    <div class="owner-group-listing-info">
+                        <img
+                            src="<%= group.listing.image && group.listing.image.url ? group.listing.image.url : '' %>"
+                            alt="<%= group.listing.title %>"
+                            class="owner-group-thumb"
+                        >
+                        <div>
+                            <h2 id="group-title-<%= group.listing._id %>" class="owner-group-title">
+                                <a href="/listings/<%= group.listing._id %>"><%= group.listing.title %></a>
+                            </h2>
+                            <p class="owner-group-subtitle">
+                                <%= group.listing.location %>, <%= group.listing.country %> &middot;
+                                &#8377;<%= Number(group.listing.price || 0).toLocaleString("en-IN") %> / day
+                            </p>
+                        </div>
+                    </div>
+                    <div class="owner-group-summary">
+                        <span class="owner-pill <%= group.upcomingOrActiveCount > 0 ? 'is-highlight' : '' %>">
+                            <%= group.upcomingOrActiveCount %> upcoming / active
+                        </span>
+                        <span class="owner-pill">
+                            <%= group.confirmedCount %> confirmed &middot; <%= group.totalBookingsCount %> total
+                        </span>
+                    </div>
+                </header>
+
+                <% if (group.bookings.length > 0) { %>
+                    <div class="owner-booking-rows">
+                        <% for (const booking of group.bookings) { %>
+                            <article class="owner-booking-row">
+                                <div class="owner-booking-main">
+                                    <div class="owner-booking-badges">
+                                        <span class="booking-status booking-status-<%= booking.status.toLowerCase() %>">
+                                            <%= booking.status.replace(/_/g, " ") %>
+                                        </span>
+                                        <span class="handover-badge <%= booking.handover.badgeClass %>">
+                                            <%= booking.handover.label %>
+                                        </span>
+                                    </div>
+                                    <p class="owner-booking-dates">
+                                        <strong>Handover window:</strong>
+                                        <%= booking.checkIn.toISOString().slice(0, 10) %> (12:00 AM)
+                                        &rarr;
+                                        <%= booking.checkOut.toISOString().slice(0, 10) %> (by 11:59 PM)
+                                        &middot; <strong><%= booking.days %> <%= booking.days === 1 ? "day" : "days" %></strong>
+                                    </p>
+                                    <p class="owner-booking-guest">
+                                        <strong>Guest:</strong>
+                                        <%= booking.guest ? booking.guest.username : "Unknown guest" %>
+                                        <% if (booking.guest && booking.guest.email) { %>
+                                            (<%= booking.guest.email %>)
+                                        <% } %>
+                                    </p>
+                                </div>
+                                <div class="owner-booking-meta">
+                                    <strong class="owner-booking-payout">&#8377;<%= Number(booking.totalPrice || 0).toLocaleString("en-IN") %></strong>
+                                    <% if (booking.transactionId || booking.razorpayPaymentId) { %>
+                                        <span class="owner-booking-ref">Txn: <%= booking.transactionId || booking.razorpayPaymentId %></span>
+                                    <% } else if (booking.status === "PENDING_PAYMENT") { %>
+                                        <span class="owner-booking-ref">Hold awaiting payment</span>
+                                    <% } %>
+                                </div>
+                            </article>
+                        <% } %>
+                    </div>
+                <% } else { %>
+                    <p class="owner-group-empty">
+                        No <%= filter === "all" ? "" : filter + " " %>bookings for this listing yet.
+                    </p>
+                <% } %>
+            </section>
+        <% } %>
+    </div>
+</main>

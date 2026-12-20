@@ -1,6 +1,7 @@
 const Listing = require('../models/listing');
 const Review = require('../models/review.js');
 const Booking = require('../models/booking.js');
+const OwnerNotification = require('../models/ownerNotification.js');
 const ExpressError = require('../utils/ExpressError.js');
 const listingCategories = require('../utils/listingCategories.js');
 const { buildListingSearchQuery } = require('../utils/listingSearch.js');
@@ -141,6 +142,7 @@ module.exports.destroyListing = async (req, res) => {
   if (deletedListing) {
     await Review.deleteMany({ _id: { $in: deletedListing.reviews } });
     await Booking.deleteMany({ listing: deletedListing._id });
+    await OwnerNotification.deleteMany({ listing: deletedListing._id });
     await deleteListingImage(deletedListing.image?.filename);
     req.flash("success", "Listing Deleted");
     (req.log || logger).info({ listingId: deletedListing._id }, "Listing deleted");

@@ -17,6 +17,9 @@ const flash = require("connect-flash");
 const passport = require("passport");
 const LocalStrategy = require("passport-local").Strategy;
 const User = require("./models/user.js");
+const Listing = require("./models/listing.js");
+const OwnerNotification = require("./models/ownerNotification.js");
+const wrapAsync = require("./utils/wrapAsync.js");
 const listingCategories = require("./utils/listingCategories.js");
 const { normalizeSearchTerm } = require("./utils/listingSearch.js");
 
@@ -25,6 +28,7 @@ const listingsRouter = require("./routes/listing.js");
 const reviewsRouter = require("./routes/review.js");
 const userRouter = require("./routes/user.js");
 const bookingsRouter = require("./routes/booking.js");
+const ownersRouter = require("./routes/owner.js");
 const webhooksRouter = require("./routes/webhook.js");
 const { wantsJsonResponse } = require("./utils/requestHelpers.js");
 const uploadUtils = require("./utils/upload.js");
@@ -159,7 +163,7 @@ app.get("/", (req, res) => {
   res.redirect("/listings");
 });
 
-app.use((req, res, next)=>{
+app.use(wrapAsync(async (req, res, next) => {
   res.locals.success = req.flash("success");
   res.locals.error = req.flash("error");
   res.locals.currUser = req.user;
@@ -168,8 +172,33 @@ app.use((req, res, next)=>{
   res.locals.selectedCategory = listingCategories.some(({ value }) => value === req.query.category)
     ? req.query.category
     : "all";
+  res.locals.isListingOwnerHost = false;
+  res.locals.ownerNotifications = [];
+  res.locals.ownerUnreadNotificationCount = 0;
+
+  if (
+    req.user &&
+    !req.path.startsWith("/webhooks") &&
+    req.path !== "/health" &&
+    !wantsJsonResponse(req)
+  ) {
+    const hasOwnedListing = await Listing.exists({ owner: req.user._id });
+    if (hasOwnedListing) {
+      res.locals.isListingOwnerHost = true;
+      const [notifications, unreadCount] = await Promise.all([
+        OwnerNotification.find({ owner: req.user._id })
+          .populate("listing", "title")
+          .sort({ createdAt: -1 })
+          .limit(8)
+          .lean(),
+        OwnerNotification.countDocuments({ owner: req.user._id, isRead: false }),
+      ]);
+      res.locals.ownerNotifications = notifications;
+      res.locals.ownerUnreadNotificationCount = unreadCount;
+    }
+  }
   next();
-});
+}));
 
 // app.get("/demouser", async (req, res)=>{
 //   let registeredUser = await User.findOne({ username: "delta-student" });
@@ -211,6 +240,7 @@ app.get("/health", async (req, res) => {
 app.use("/listings", listingsRouter);
 app.use("/listings/:id/reviews", reviewsRouter);
 app.use("/bookings", bookingsRouter);
+app.use("/owner", ownersRouter);
 app.use("/", userRouter);
 
 app.use((req, res, next) => {

@@ -66,6 +66,73 @@
 
             <div class="site-nav-account">
                 <% if (currUser) { %>
+                    <% if (isListingOwnerHost) { %>
+                        <div class="site-notifications-menu">
+                            <button
+                                id="owner-notifications-toggle"
+                                class="site-notifications-button"
+                                type="button"
+                                aria-haspopup="true"
+                                aria-expanded="false"
+                                aria-controls="owner-notifications-panel"
+                                aria-label="Booking notifications (<%= ownerUnreadNotificationCount %> unread)"
+                                title="Booking notifications"
+                            >
+                                <i class="fa-regular fa-bell" aria-hidden="true"></i>
+                                <span
+                                    id="owner-notifications-badge"
+                                    class="site-notifications-badge"
+                                    <%= ownerUnreadNotificationCount > 0 ? "" : "hidden" %>
+                                ><%= ownerUnreadNotificationCount > 9 ? "9+" : ownerUnreadNotificationCount %></span>
+                            </button>
+
+                            <div id="owner-notifications-panel" class="site-notifications-panel" hidden>
+                                <div class="site-notifications-header">
+                                    <strong>Booking notifications</strong>
+                                    <% if (ownerUnreadNotificationCount > 0) { %>
+                                        <form id="owner-notifications-mark-all-form" action="/owner/notifications/read-all" method="post">
+                                            <button id="owner-notifications-mark-all" class="site-notifications-mark-all" type="submit">
+                                                Mark all read
+                                            </button>
+                                        </form>
+                                    <% } %>
+                                </div>
+
+                                <% if (ownerNotifications && ownerNotifications.length > 0) { %>
+                                    <ul class="site-notifications-list">
+                                        <% for (const notif of ownerNotifications) { %>
+                                            <li>
+                                                <a
+                                                    class="site-notification-item <%= notif.isRead ? '' : 'is-unread' %>"
+                                                    href="/owner/bookings#listing-<%= notif.listing ? notif.listing._id : '' %>"
+                                                    data-notification-id="<%= notif._id %>"
+                                                    data-unread="<%= String(!notif.isRead) %>"
+                                                >
+                                                    <div class="site-notification-title-row">
+                                                        <span class="site-notification-title"><%= notif.title %></span>
+                                                        <% if (!notif.isRead) { %>
+                                                            <span class="site-notification-dot" aria-label="Unread notification"></span>
+                                                        <% } %>
+                                                    </div>
+                                                    <p class="site-notification-message"><%= notif.message %></p>
+                                                    <span class="site-notification-time"><%= notif.createdAt ? new Date(notif.createdAt).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "" %></span>
+                                                </a>
+                                            </li>
+                                        <% } %>
+                                    </ul>
+                                <% } else { %>
+                                    <p class="site-notifications-empty">
+                                        No booking alerts yet. Confirmed guest reservations will appear here.
+                                    </p>
+                                <% } %>
+
+                                <div class="site-notifications-footer">
+                                    <a href="/owner/bookings">View all bookings by listing</a>
+                                </div>
+                            </div>
+                        </div>
+                    <% } %>
+
                     <div class="site-profile-menu">
                         <a
                             class="site-profile-avatar"
@@ -76,6 +143,10 @@
                         <div class="site-profile-dropdown">
                             <span class="site-profile-dropdown-name"><%= currUser.username %></span>
                             <a href="/account" <% if (currentPath === "/account") { %>aria-current="page"<% } %>>Manage profile</a>
+                            <% if (isListingOwnerHost) { %>
+                                <a href="/owner/listings" <% if (currentPath === "/owner/listings") { %>aria-current="page"<% } %>>My listings</a>
+                                <a href="/owner/bookings" <% if (currentPath.startsWith("/owner/bookings")) { %>aria-current="page"<% } %>>Stay bookings</a>
+                            <% } %>
                         </div>
                     </div>
                     <form action="/logout" method="post">

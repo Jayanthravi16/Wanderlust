@@ -12,6 +12,7 @@ const Listing = require("../models/listing.js");
 const Review = require("../models/review.js");
 const Booking = require("../models/booking.js");
 const WebhookEvent = require("../models/webhookEvent.js");
+const OwnerNotification = require("../models/ownerNotification.js");
 const ExpressError = require("../utils/ExpressError.js");
 const razorpayClient = require("../utils/razorpayClient.js");
 const uploadUtils = require("../utils/upload.js");
@@ -85,15 +86,19 @@ function getSystemMongoOptions() {
   };
 }
 
+function mockCreatePaymentOrder() {
+  return jest
+    .spyOn(razorpayClient, "createPaymentOrder")
+    .mockImplementation(async ({ amountInPaise, currency = "INR", receipt }) => ({
+      id: `order_${receipt}`,
+      amount: amountInPaise,
+      currency,
+    }));
+}
+
 describe("WanderLust Critical Paths Integration Tests", () => {
   beforeAll(async () => {
-    createOrderSpy = jest
-      .spyOn(razorpayClient, "createPaymentOrder")
-      .mockImplementation(async ({ amountInPaise, currency = "INR", receipt }) => ({
-        id: `order_${receipt}`,
-        amount: amountInPaise,
-        currency,
-      }));
+    createOrderSpy = mockCreatePaymentOrder();
 
     const mongooseOptions = {
       serverSelectionTimeoutMS: 5000,
@@ -111,6 +116,7 @@ describe("WanderLust Critical Paths Integration Tests", () => {
       Listing.init(),
       Booking.init(),
       WebhookEvent.init(),
+      OwnerNotification.init(),
     ]);
   });
 
@@ -122,6 +128,7 @@ describe("WanderLust Critical Paths Integration Tests", () => {
       Review.deleteMany({}),
       Booking.deleteMany({}),
       WebhookEvent.deleteMany({}),
+      OwnerNotification.deleteMany({}),
     ]);
   });
 
@@ -1182,58 +1189,251 @@ describe("WanderLust Critical Paths Integration Tests", () => {
         } else {
           process.env.PAYMENT_MODE = previousMode;
         }
+        createOrderSpy = mockCreatePaymentOrder();
       }
     });
   });
 
-  describe("Security Headers (Helmet) & Rate Limiting", () => {
-    test("25. Helmet sets HTTP security headers and rate limiters enforce 429 on search, login, and signup routes", async () => {
-      const browseRes = await request(app).get("/listings");
-      expect(browseRes.status).toBe(200);
-      expect(browseRes.headers["x-content-type-options"]).toBe("nosniff");
-      expect(browseRes.headers["x-frame-options"]).toBe("SAMEORIGIN");
-      expect(browseRes.headers["cross-origin-opener-policy"]).toBe("same-origin-allow-popups");
-      expect(browseRes.headers["content-security-policy"]).toBeDefined();
-      expect(browseRes.headers["x-powered-by"]).toBeUndefined();
+  describe("Owner Management, Grouped Stay Bookings & Owner-Only Notifications", () => {
+    test("25. Non-owners are blocked from /owner/* routes & bell icon, while owners see only their listings and listing-grouped bookings", async () => {
+      const { user: host, agent: hostAgent } = await createUserAndLogin("host_one", "host_one@example.com");
+      const { user: otherHost } = await createUserAndLogin("host_two", "host_two@example.com");
+      const { agent: travelerAgent } = await createUserAndLogin("traveler_u", "traveler_u@example.com");
+      const { agent: guestAgent } = await createUserAndLogin("guest_u", "guest_u@example.com");
 
-      const searchLimit = Number(process.env.SEARCH_RATE_LIMIT_MAX);
-      for (let i = 0; i < searchLimit; i += 1) {
-        const res = await request(app).get("/listings?q=villa");
-        expect(res.status).toBe(200);
-      }
-      const blockedSearchRes = await request(app).get("/listings?q=villa");
-      expect(blockedSearchRes.status).toBe(429);
+      const hostStayA = await createSampleListing(host._id, { title: "Host Villa Alpha", price: 3000 });
+      const hostStayB = await createSampleListing(host._id, { title: "Host Cabin Beta", price: 2000 });
+      const otherStay = await createSampleListing(otherHost._id, { title: "Other Host Chalet", price: 5000 });
 
-      const loginLimit = Number(process.env.LOGIN_RATE_LIMIT_MAX);
-      let hitLoginRateLimit = false;
-      for (let i = 0; i <= loginLimit; i += 1) {
-        const res = await request(app)
-          .post("/login")
-          .type("form")
-          .send({ username: "nobody", password: "wrong" });
-        if (res.status === 429) {
-          hitLoginRateLimit = true;
-          break;
-        }
-      }
-      expect(hitLoginRateLimit).toBe(true);
+      // Unauthenticated users are blocked from owner routes
+      const anonOwnerListings = await request(app).get("/owner/listings");
+      expect(anonOwnerListings.status).toBe(302);
+      expect(anonOwnerListings.headers.location).toBe("/login");
+      const anonOwnerBookingsJson = await request(app)
+        .get("/owner/bookings")
+        .set("Accept", "application/json");
+      expect(anonOwnerBookingsJson.status).toBe(401);
 
-      const signupLimit = Number(process.env.SIGNUP_RATE_LIMIT_MAX);
-      let hitSignupRateLimit = false;
-      for (let i = 0; i <= signupLimit; i += 1) {
-        const res = await request(app)
-          .post("/signup")
-          .type("form")
-          .send({ username: "", email: "", password: "" });
-        if (res.status === 429) {
-          hitSignupRateLimit = true;
-          break;
-        }
-      }
-      expect(hitSignupRateLimit).toBe(true);
+      // Regular non-owner traveler sees NO owner links or bell icon, and gets 403 on /owner/*
+      const travelerBrowse = await travelerAgent.get("/listings");
+      expect(travelerBrowse.status).toBe(200);
+      expect(travelerBrowse.text).not.toContain("owner-notifications-toggle");
+      expect(travelerBrowse.text).not.toContain('href="/owner/listings"');
+      expect((await travelerAgent.get("/owner/listings").set("Accept", "application/json")).status).toBe(403);
+      expect((await travelerAgent.get("/owner/bookings").set("Accept", "application/json")).status).toBe(403);
+      expect((await travelerAgent.post("/owner/notifications/read-all").set("Accept", "application/json")).status).toBe(403);
+
+      // Traveler books hostStayA and confirms payment
+      const resA = await guestAgent.post("/bookings").send({
+        listingId: String(hostStayA._id),
+        checkIn: futureDateString(10),
+        checkOut: futureDateString(12),
+      });
+      expect(resA.status).toBe(201);
+      const sigA = crypto
+        .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+        .update(`${resA.body.order_id}|pay_host_a`)
+        .digest("hex");
+      const verifyA = await guestAgent.post(`/bookings/${resA.body.booking._id}/verify`).send({
+        razorpay_order_id: resA.body.order_id,
+        razorpay_payment_id: "pay_host_a",
+        razorpay_signature: sigA,
+      });
+      expect(verifyA.status).toBe(200);
+
+      // Another booking on otherHost's listing must NEVER appear in host's dashboard
+      const resOther = await guestAgent.post("/bookings").send({
+        listingId: String(otherStay._id),
+        checkIn: futureDateString(15),
+        checkOut: futureDateString(16),
+      });
+      expect(resOther.status).toBe(201);
+
+      // Host sees navbar notification bell + owner links inside profile dropdown (not top nav bar links)
+      const hostBrowse = await hostAgent.get("/listings");
+      expect(hostBrowse.status).toBe(200);
+      expect(hostBrowse.text).toContain("owner-notifications-toggle");
+      expect(hostBrowse.text).toContain('href="/owner/listings"');
+      expect(hostBrowse.text).toContain('href="/owner/bookings"');
+      const topNavSection = hostBrowse.text.match(/<ul class="site-nav-links">([\s\S]*?)<\/ul>/)?.[1] || "";
+      expect(topNavSection).not.toContain('href="/owner/listings"');
+      expect(topNavSection).not.toContain('href="/owner/bookings"');
+
+      // Dedicated owner listings view isolates ONLY host's listings
+      const ownerListingsHtml = await hostAgent.get("/owner/listings");
+      expect(ownerListingsHtml.status).toBe(200);
+      expect(ownerListingsHtml.text).toContain("Host Villa Alpha");
+      expect(ownerListingsHtml.text).toContain("Host Cabin Beta");
+      expect(ownerListingsHtml.text).not.toContain("Other Host Chalet");
+
+      const ownerListingsJson = await hostAgent
+        .get("/owner/listings")
+        .set("Accept", "application/json");
+      expect(ownerListingsJson.status).toBe(200);
+      expect(ownerListingsJson.body.listings).toHaveLength(2);
+      expect(ownerListingsJson.body.stats.confirmedCount).toBe(1);
+      expect(ownerListingsJson.body.stats.totalRevenue).toBe(9000);
+
+      // Grouped bookings page displays each owned listing group with guest handover dates
+      const ownerBookingsHtml = await hostAgent.get("/owner/bookings");
+      expect(ownerBookingsHtml.status).toBe(200);
+      expect(ownerBookingsHtml.text).toContain(`id="listing-${hostStayA._id}"`);
+      expect(ownerBookingsHtml.text).toContain(`id="listing-${hostStayB._id}"`);
+      expect(ownerBookingsHtml.text).toContain("guest_u");
+      expect(ownerBookingsHtml.text).toContain(futureDateString(10));
+      expect(ownerBookingsHtml.text).toContain(futureDateString(12));
+      expect(ownerBookingsHtml.text).toContain("Upcoming handover");
+      expect(ownerBookingsHtml.text).not.toContain("Other Host Chalet");
+
+      const upcomingJson = await hostAgent
+        .get("/owner/bookings?filter=upcoming")
+        .set("Accept", "application/json");
+      expect(upcomingJson.status).toBe(200);
+      expect(upcomingJson.body.groups[0].listing.title).toBe("Host Villa Alpha");
+      expect(upcomingJson.body.groups[0].bookings).toHaveLength(1);
+      expect(upcomingJson.body.groups[1].bookings).toHaveLength(0);
     });
 
-    test("26. Structured Pino logging attaches X-Request-Id and redacts sensitive headers/fields", async () => {
+    test("26. Owner notifications are created once per confirmed booking, respect ownership checks, support mark-read, and cascade on listing delete", async () => {
+      const refundSpy = jest
+        .spyOn(razorpayClient, "refundPayment")
+        .mockResolvedValue({ id: "rfnd_expired_no_notif" });
+
+      try {
+        const { user: host, agent: hostAgent } = await createUserAndLogin("notif_host", "notif_host@example.com");
+        const { user: otherHost, agent: otherHostAgent } = await createUserAndLogin("notif_other_host", "notif_other_host@example.com");
+        const { user: guest, agent: guestAgent } = await createUserAndLogin("notif_guest", "notif_guest@example.com");
+
+        const hostStay = await createSampleListing(host._id, { title: "Monsoon Retreat", price: 2500 });
+        await createSampleListing(otherHost._id, { title: "Other Host Villa", price: 4000 });
+
+        // Create and confirm booking via /verify
+        const createRes = await guestAgent.post("/bookings").send({
+          listingId: String(hostStay._id),
+          checkIn: futureDateString(22),
+          checkOut: futureDateString(23),
+        });
+        expect(createRes.status).toBe(201);
+        const bookingId = createRes.body.booking._id;
+        const sig = crypto
+          .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+          .update(`${createRes.body.order_id}|pay_notif_1`)
+          .digest("hex");
+
+        const verifyRes = await guestAgent.post(`/bookings/${bookingId}/verify`).send({
+          razorpay_order_id: createRes.body.order_id,
+          razorpay_payment_id: "pay_notif_1",
+          razorpay_signature: sig,
+        });
+        expect(verifyRes.status).toBe(200);
+
+        // Replaying webhook payment.captured for same confirmed booking must NOT duplicate notification
+        const confirmWebhookBody = JSON.stringify({
+          event: "payment.captured",
+          payload: { payment: { entity: { id: "pay_notif_1", notes: { bookingId } } } },
+        });
+        const confirmWebhookSig = crypto
+          .createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET)
+          .update(confirmWebhookBody)
+          .digest("hex");
+        await request(app)
+          .post("/webhooks/razorpay")
+          .set("Content-Type", "application/json")
+          .set("x-razorpay-signature", confirmWebhookSig)
+          .set("x-razorpay-event-id", "evt_confirm_replay_1")
+          .send(confirmWebhookBody);
+
+        // Expired hold must NOT generate an owner booking notification
+        const expiredHold = await Booking.create({
+          listing: hostStay._id,
+          guest: guest._id,
+          checkIn: new Date(`${futureDateString(28)}T00:00:00.000Z`),
+          checkOut: new Date(`${futureDateString(28)}T23:59:59.999Z`),
+          days: 1,
+          pricePerDay: 2500,
+          totalPrice: 2500,
+          status: "PENDING_PAYMENT",
+          expiresAt: new Date(Date.now() - 30 * 1000),
+          razorpayOrderId: "order_expired_no_notif",
+        });
+        const expiredWebhookBody = JSON.stringify({
+          event: "payment.captured",
+          payload: { payment: { entity: { id: "pay_expired_notif", notes: { bookingId: String(expiredHold._id) } } } },
+        });
+        const expiredWebhookSig = crypto
+          .createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET)
+          .update(expiredWebhookBody)
+          .digest("hex");
+        await request(app)
+          .post("/webhooks/razorpay")
+          .set("Content-Type", "application/json")
+          .set("x-razorpay-signature", expiredWebhookSig)
+          .set("x-razorpay-event-id", "evt_expired_no_notif")
+          .send(expiredWebhookBody);
+
+        const notifications = await OwnerNotification.find({ owner: host._id });
+        expect(notifications).toHaveLength(1);
+        expect(notifications[0].isRead).toBe(false);
+        expect(notifications[0].title).toContain("Monsoon Retreat");
+        expect(notifications[0].message).toContain("notif_guest");
+
+        // Owner navbar renders unread badge count 1 and alert copy; guest sees neither
+        const hostPage = await hostAgent.get("/listings");
+        expect(hostPage.status).toBe(200);
+        expect(hostPage.text).toContain("owner-notifications-badge");
+        expect(hostPage.text).toContain("New booking: Monsoon Retreat");
+        const guestPage = await guestAgent.get("/listings");
+        expect(guestPage.text).not.toContain("owner-notifications-toggle");
+
+        // Another owner cannot mark this host's notification read (403)
+        const crossMark = await otherHostAgent
+          .post(`/owner/notifications/${notifications[0]._id}/read`)
+          .set("Accept", "application/json");
+        expect(crossMark.status).toBe(403);
+
+        // Owner marks notification read -> isRead flips to true and navbar badge hides
+        const markReadRes = await hostAgent
+          .post(`/owner/notifications/${notifications[0]._id}/read`)
+          .set("Accept", "application/json");
+        expect(markReadRes.status).toBe(200);
+        expect(markReadRes.body.notification.isRead).toBe(true);
+
+        const hostPageAfterRead = await hostAgent.get("/listings");
+        expect(hostPageAfterRead.text).toContain('aria-label="Booking notifications (0 unread)"');
+
+        // Mark-all read clears multiple unread notifications cleanly
+        await OwnerNotification.create({
+          owner: host._id,
+          listing: hostStay._id,
+          booking: new mongoose.Types.ObjectId(),
+          type: "BOOKING_CONFIRMED",
+          title: "Second booking",
+          message: "Follow-up alert",
+          guestName: "another_guest",
+          checkIn: new Date(`${futureDateString(31)}T00:00:00.000Z`),
+          checkOut: new Date(`${futureDateString(31)}T23:59:59.999Z`),
+          days: 1,
+          totalPrice: 2500,
+        });
+        const markAllRes = await hostAgent
+          .post("/owner/notifications/read-all")
+          .set("Accept", "application/json");
+        expect(markAllRes.status).toBe(200);
+        expect(markAllRes.body.modifiedCount).toBe(1);
+        expect(await OwnerNotification.countDocuments({ owner: host._id, isRead: false })).toBe(0);
+
+        // Deleting the listing removes associated owner notifications
+        const delRes = await hostAgent.delete(`/listings/${hostStay._id}`);
+        expect(delRes.status).toBe(302);
+        expect(await OwnerNotification.countDocuments({ listing: hostStay._id })).toBe(0);
+      } finally {
+        refundSpy.mockRestore();
+      }
+    });
+  });
+
+  describe("Security Headers (Helmet), Observability & Rate Limiting", () => {
+    test("27. Structured Pino logging attaches X-Request-Id and redacts sensitive headers/fields", async () => {
       const pino = require("pino");
       const { Writable } = require("stream");
       const logger = require("../utils/logger.js");
@@ -1293,6 +1493,52 @@ describe("WanderLust Critical Paths Integration Tests", () => {
       expect(parsed.password).toBe("[REDACTED]");
       expect(parsed.keySecret).toBe("[REDACTED]");
       expect(typeof logger.httpLogger).toBe("function");
+    });
+
+    test("28. Helmet sets HTTP security headers and rate limiters enforce 429 on search, login, and signup routes", async () => {
+      const browseRes = await request(app).get("/listings");
+      expect(browseRes.status).toBe(200);
+      expect(browseRes.headers["x-content-type-options"]).toBe("nosniff");
+      expect(browseRes.headers["x-frame-options"]).toBe("SAMEORIGIN");
+      expect(browseRes.headers["cross-origin-opener-policy"]).toBe("same-origin-allow-popups");
+      expect(browseRes.headers["content-security-policy"]).toBeDefined();
+      expect(browseRes.headers["x-powered-by"]).toBeUndefined();
+
+      const searchLimit = Number(process.env.SEARCH_RATE_LIMIT_MAX);
+      for (let i = 0; i < searchLimit; i += 1) {
+        const res = await request(app).get("/listings?q=villa");
+        expect(res.status).toBe(200);
+      }
+      const blockedSearchRes = await request(app).get("/listings?q=villa");
+      expect(blockedSearchRes.status).toBe(429);
+
+      const loginLimit = Number(process.env.LOGIN_RATE_LIMIT_MAX);
+      let hitLoginRateLimit = false;
+      for (let i = 0; i <= loginLimit; i += 1) {
+        const res = await request(app)
+          .post("/login")
+          .type("form")
+          .send({ username: "nobody", password: "wrong" });
+        if (res.status === 429) {
+          hitLoginRateLimit = true;
+          break;
+        }
+      }
+      expect(hitLoginRateLimit).toBe(true);
+
+      const signupLimit = Number(process.env.SIGNUP_RATE_LIMIT_MAX);
+      let hitSignupRateLimit = false;
+      for (let i = 0; i <= signupLimit; i += 1) {
+        const res = await request(app)
+          .post("/signup")
+          .type("form")
+          .send({ username: "", email: "", password: "" });
+        if (res.status === 429) {
+          hitSignupRateLimit = true;
+          break;
+        }
+      }
+      expect(hitSignupRateLimit).toBe(true);
     });
   });
 });

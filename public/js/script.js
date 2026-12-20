@@ -103,4 +103,99 @@
       window.setTimeout(() => message.remove(), 220)
     })
   })
+
+  document.querySelectorAll('form.owner-delete-form').forEach(form => {
+    form.addEventListener('submit', event => {
+      const msg = form.dataset.confirmMessage || 'Delete this listing?'
+      if (!window.confirm(msg)) {
+        event.preventDefault()
+      }
+    })
+  })
+
+  const notifToggle = document.getElementById('owner-notifications-toggle')
+  const notifPanel = document.getElementById('owner-notifications-panel')
+  const notifBadge = document.getElementById('owner-notifications-badge')
+  const markAllForm = document.getElementById('owner-notifications-mark-all-form')
+
+  function setUnreadBadgeCount(count) {
+    if (!notifBadge || !notifToggle) return
+    const safeCount = Math.max(0, Number(count) || 0)
+    if (safeCount === 0) {
+      notifBadge.hidden = true
+      notifBadge.textContent = '0'
+    } else {
+      notifBadge.hidden = false
+      notifBadge.textContent = safeCount > 9 ? '9+' : String(safeCount)
+    }
+    notifToggle.setAttribute('aria-label', `Booking notifications (${safeCount} unread)`)
+  }
+
+  if (notifToggle && notifPanel) {
+    notifToggle.addEventListener('click', event => {
+      event.stopPropagation()
+      const willOpen = notifPanel.hidden
+      notifPanel.hidden = !willOpen
+      notifToggle.setAttribute('aria-expanded', String(willOpen))
+    })
+
+    document.addEventListener('click', event => {
+      if (!notifPanel.hidden && !event.target.closest('.site-notifications-menu')) {
+        notifPanel.hidden = true
+        notifToggle.setAttribute('aria-expanded', 'false')
+      }
+    })
+
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !notifPanel.hidden) {
+        notifPanel.hidden = true
+        notifToggle.setAttribute('aria-expanded', 'false')
+        notifToggle.focus()
+      }
+    })
+
+    notifPanel.querySelectorAll('.site-notification-item').forEach(item => {
+      item.addEventListener('click', () => {
+        const notifId = item.dataset.notificationId
+        if (notifId && item.dataset.unread === 'true') {
+          item.dataset.unread = 'false'
+          item.classList.remove('is-unread')
+          const dot = item.querySelector('.site-notification-dot')
+          if (dot) dot.remove()
+          const remaining = notifPanel.querySelectorAll('.site-notification-item[data-unread="true"]').length
+          setUnreadBadgeCount(remaining)
+          fetch(`/owner/notifications/${notifId}/read`, {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            keepalive: true,
+          }).catch(() => {})
+        }
+        notifPanel.hidden = true
+        notifToggle.setAttribute('aria-expanded', 'false')
+      })
+    })
+  }
+
+  if (markAllForm && notifPanel) {
+    markAllForm.addEventListener('submit', async event => {
+      event.preventDefault()
+      try {
+        const res = await fetch('/owner/notifications/read-all', {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+        })
+        if (!res.ok) return
+        notifPanel.querySelectorAll('.site-notification-item').forEach(item => {
+          item.dataset.unread = 'false'
+          item.classList.remove('is-unread')
+          const dot = item.querySelector('.site-notification-dot')
+          if (dot) dot.remove()
+        })
+        setUnreadBadgeCount(0)
+        markAllForm.remove()
+      } catch {
+        markAllForm.submit()
+      }
+    })
+  }
 })()

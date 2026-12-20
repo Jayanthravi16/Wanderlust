@@ -45,6 +45,14 @@ module.exports.isReviewAuthor = async (req, res, next) => {
     next();
 };
 
+module.exports.isHostOwner = async (req, res, next) => {
+    const hasListing = await Listing.exists({ owner: req.user._id });
+    if (!hasListing) {
+        return next(new ExpressError(403, "Owner dashboard is only available to listing owners"));
+    }
+    next();
+};
+
 module.exports.saveRedirectUrl = (req, res, next)=>{
     if(req.session.redirectUrl){
         res.locals.redirectUrl = req.session.redirectUrl;

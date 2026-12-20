@@ -1,9 +1,54 @@
 const mongoose = require("mongoose");
 const Booking = require("../models/booking.js");
 const Listing = require("../models/listing.js");
+const User = require("../models/user.js");
 const WebhookEvent = require("../models/webhookEvent.js");
+const OwnerNotification = require("../models/ownerNotification.js");
 const razorpayClient = require("./razorpayClient.js");
 const logger = require("./logger.js");
+
+/**
+ * Persist an idempotent owner notification once a booking is confirmed so
+ * the host can prepare stay handover without duplicate alerts on retries.
+ */
+async function createOwnerBookingNotification(booking) {
+  if (!booking) return null;
+  try {
+    const [listingDoc, guestDoc] = await Promise.all([
+      Listing.findById(booking.listing).select("title owner").lean(),
+      User.findById(booking.guest).select("username").lean(),
+    ]);
+    if (!listingDoc?.owner) return null;
+
+    const guestName = guestDoc?.username || "Guest";
+    const startDate = booking.checkIn.toISOString().slice(0, 10);
+    const endDate = booking.checkOut.toISOString().slice(0, 10);
+    const daysLabel = booking.days === 1 ? "day" : "days";
+
+    return await OwnerNotification.create({
+      owner: listingDoc.owner,
+      listing: listingDoc._id,
+      booking: booking._id,
+      type: "BOOKING_CONFIRMED",
+      title: `New booking: ${listingDoc.title}`,
+      message: `${guestName} booked ${startDate} to ${endDate} (${booking.days} ${daysLabel}) · Prepare handover.`,
+      guestName,
+      checkIn: booking.checkIn,
+      checkOut: booking.checkOut,
+      days: booking.days,
+      totalPrice: booking.totalPrice,
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      return null;
+    }
+    logger.error(
+      { err: error, bookingId: booking._id },
+      "Failed to create owner booking notification",
+    );
+    return null;
+  }
+}
 
 /**
  * Mark overdue PENDING_PAYMENT holds as EXPIRED in MongoDB.
@@ -139,6 +184,10 @@ async function confirmBookingPayment({ bookingId, paymentId, eventId, eventType 
     }
   }
 
+  if (outcome.status === "confirmed" && outcome.booking) {
+    await createOwnerBookingNotification(outcome.booking);
+  }
+
   return outcome;
 }
 
@@ -172,6 +221,10 @@ async function failBookingPayment({ bookingId, eventId, eventType }) {
     throw error;
   } finally {
     await session.endSession();
+  }
+
+  if (outcome.status === "confirmed" && outcome.booking) {
+    await createOwnerBookingNotification(outcome.booking);
   }
 
   return outcome;

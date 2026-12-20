@@ -2,6 +2,7 @@ const User = require("../models/user.js");
 const Listing = require("../models/listing.js");
 const Review = require("../models/review.js");
 const Booking = require("../models/booking.js");
+const OwnerNotification = require("../models/ownerNotification.js");
 const ExpressError = require("../utils/ExpressError.js");
 const passport = require("passport");
 const { deleteListingImage } = require("../utils/upload.js");
@@ -130,6 +131,12 @@ module.exports.deleteAccount = async (req, res, next) => {
     await Booking.deleteMany({
         $or: [
             { guest: userId },
+            { listing: { $in: ownedListingIds } },
+        ],
+    });
+    await OwnerNotification.deleteMany({
+        $or: [
+            { owner: userId },
             { listing: { $in: ownedListingIds } },
         ],
     });
